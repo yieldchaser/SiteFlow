@@ -665,6 +665,8 @@ def approve_transaction(transaction_id: uuid.UUID, db: Session = Depends(get_db)
             entity_id=bill.id, level=1, action="approved", user=current_user, matched_label=None,
         )
         bill.approval_flag = "approved"
+        from app.bill_settlement import settle_waiting_payments
+        settle_waiting_payments(db, bill)
         db.commit()
         return {"status": "success", "message": "Bill approved successfully", "type": "bill"}
 

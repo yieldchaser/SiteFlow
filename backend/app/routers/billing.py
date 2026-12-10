@@ -194,6 +194,9 @@ class BillResponse(BaseModel):
     # not raised against one.
     po_id: Optional[UUID] = None
     project_name: Optional[str] = None
+    # Who the bill is with (client for a sales bill, subcontractor otherwise),
+    # so a list can show a name without a second lookup.
+    party_name: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -761,6 +764,7 @@ def _bills_query_and_serialize(
     if bills:
         for d in db.query(TransactionDeduction).filter(TransactionDeduction.bill_id.in_([b.id for b in bills])).all():
             deductions_by_bill.setdefault(d.bill_id, []).append(d)
+    party_name_by_id = resolve_party_names_batch(db, list({b.party_company_user_id for b in bills if b.party_company_user_id})) if bills else {}
     res = []
     for b in bills:
         deductions = deductions_by_bill.get(b.id, [])
@@ -807,6 +811,7 @@ def _bills_query_and_serialize(
                 wo_id=b.wo_id,
                 po_id=b.po_id,
                 project_name=project_name_by_id.get(b.project_id),
+                party_name=party_name_by_id.get(b.party_company_user_id),
             )
         )
     return res
@@ -946,6 +951,8 @@ def approve_bill(bill_id: UUID, db: Session = Depends(get_db), current_user: Use
         )
     if bill.approval_flag not in ("approved", "auto_approved"):
         bill.approval_flag = "approved"
+        from app.bill_settlement import settle_waiting_payments
+        settle_waiting_payments(db, bill)
         db.commit()
         db.refresh(bill)
 

@@ -385,20 +385,38 @@ def create_library_party(payload: PartyCreate, db: Session = Depends(get_db), cu
     )
     db.add(party)
     db.flush()
-    # Opening balance is project-scoped: persist it on the project_parties junction
-    # when a project context is supplied, otherwise keep a global opening record.
-    if payload.opening_balance_direction in ("will_pay", "will_receive") and (payload.opening_balance_amount or 0) > 0:
-        amount = float(payload.opening_balance_amount)
-        adv = amount if payload.opening_balance_direction == "will_receive" else 0.0
-        pay = amount if payload.opening_balance_direction == "will_pay" else 0.0
-        if payload.project_id:
-            db.add(models.ProjectParty(
-                project_id=payload.project_id,
-                party_id=party.id,
-                balance=round(adv - pay, 2),
-                advance_paid=adv,
-                to_pay=pay,
-            ))
+    # A party made from a site's Party tab belongs on that site. It used to be
+    # linked only when an opening balance was typed, so a new client with no
+    # balance landed in the library alone: missing from the site's party list
+    # and from its bill and payment forms, and a second try was refused as a
+    # duplicate. Link it always, and make it a site member so it can be billed.
+    if payload.project_id:
+        project = db.query(models.Project).filter(
+            models.Project.id == payload.project_id,
+            models.Project.company_id == payload.company_id,
+        ).first()
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        adv = pay = 0.0
+        if payload.opening_balance_direction in ("will_pay", "will_receive") and (payload.opening_balance_amount or 0) > 0:
+            amount = float(payload.opening_balance_amount)
+            adv = amount if payload.opening_balance_direction == "will_receive" else 0.0
+            pay = amount if payload.opening_balance_direction == "will_pay" else 0.0
+        db.add(models.ProjectParty(
+            project_id=payload.project_id,
+            party_id=party.id,
+            balance=round(adv - pay, 2),
+            advance_paid=adv,
+            to_pay=pay,
+            status="Active",
+        ))
+        from app.routers.procurement import _company_team_id_for_party
+        team_id = _company_team_id_for_party(db, payload.company_id, party.id)
+        if not db.query(models.ProjectMember).filter(
+            models.ProjectMember.project_id == payload.project_id,
+            models.ProjectMember.company_team_id == team_id,
+        ).first():
+            db.add(models.ProjectMember(project_id=payload.project_id, company_team_id=team_id))
     db.commit()
     db.refresh(party)
     return party

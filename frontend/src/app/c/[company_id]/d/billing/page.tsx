@@ -50,6 +50,24 @@ interface Bill {
   matchStatus: string | null;
 }
 
+// A bill raised to the client (a sales invoice), shown read-only here; it is
+// made from the project's Transaction tab, where the money also gets received.
+type ApiDeduction = { deduction_type?: string; amount?: number | string };
+type ApiBill = { id: string; invoice_number: string; invoice_date?: string; due_date?: string | null; party_name?: string | null; total_payable?: number | string; paid_amount?: number | string; status?: string; approval_flag?: string; deductions?: ApiDeduction[] };
+
+interface ClientBill {
+  id: string;
+  number: string;
+  date: string;
+  dueDate: string | null;
+  client: string;
+  total: number;
+  received: number;
+  retention: number;
+  status: string;
+  approved: boolean;
+}
+
 interface ThreeWayMatchOption {
   id: string;
   po_number: string | null;
@@ -82,13 +100,17 @@ interface DebitCreditNote {
 export default function SubcontractorBillingPage() {
   const { company_id } = useParams();
   const companyId = company_id || "demo-company";
-  const { activeProjectId } = useProject();
-  const projectId = activeProjectId;
+  const { activeProjectId, setActiveProjectId, projects, projectsLoadingState } = useProject();
+  // Bills belong to a site. Only a real site of this company counts as picked:
+  // with none picked every tab used to sit on "Loading..." for ever.
+  const sites = projects.filter((p) => !p.is_office);
+  const projectId = projects.some((p) => p.id === activeProjectId) ? activeProjectId : "";
   // Project the lists were last loaded for; until it matches they say Loading.
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
   const billingLoading = loadedFor !== projectId;
 
-  const [tab, setTab] = useState<"wo" | "ra-bills" | "notes">("ra-bills");
+  const [tab, setTab] = useState<"client" | "wo" | "ra-bills" | "notes">("client");
+  const [clientBills, setClientBills] = useState<ClientBill[]>([]);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -201,6 +223,49 @@ export default function SubcontractorBillingPage() {
     }
   };
 
+  const fetchClientBills = async () => {
+    try {
+      const res = await fetch(`${getApiHost()}/apis/v3/billing/bills?project_id=${projectId}&invoice_type=sale`, { headers: authHeaders() });
+      if (!res.ok) { console.error("Failed to fetch client bills", res.status); return; }
+      const data = await res.json();
+      setClientBills((data as ApiBill[]).map((b) => ({
+        id: b.id,
+        number: b.invoice_number,
+        date: b.invoice_date || "",
+        dueDate: b.due_date || null,
+        client: b.party_name || "Unknown client",
+        total: Number(b.total_payable || 0),
+        received: Number(b.paid_amount || 0),
+        retention: (b.deductions || [])
+          .filter((d) => d.deduction_type === "Retention")
+          .reduce((x: number, d) => x + Number(d.amount || 0), 0),
+        status: b.status || "Unpaid",
+        approved: ["approved", "auto_approved"].includes(String(b.approval_flag || "").toLowerCase()),
+      })));
+    } catch (e) {
+      console.error("Failed to fetch client bills", e);
+    }
+  };
+
+  // Money from the client is set against a bill only once it is approved, so
+  // the approval sits next to the bill rather than only inside Finance.
+  const [approvingClientBill, setApprovingClientBill] = useState<string | null>(null);
+  const approveClientBill = async (id: string) => {
+    setApprovingClientBill(id);
+    try {
+      const res = await fetch(`${getApiHost()}/apis/v3/billing/bills/${id}/approve`, { method: "POST", headers: authHeaders() });
+      if (!res.ok) {
+        alert(detailToMessage(await readErrorDetail(res), "Could not approve this bill."));
+        return;
+      }
+      await fetchClientBills();
+    } catch {
+      alert("Could not approve this bill. Please try again.");
+    } finally {
+      setApprovingClientBill(null);
+    }
+  };
+
   // A cancelled note used to come back as "pending" on reload, with its
   // Cancel button showing again.
   const noteStatus = (flag?: string): DebitCreditNote["status"] => {
@@ -267,6 +332,7 @@ export default function SubcontractorBillingPage() {
         fetchWorkOrders(nameMap),
         fetchBills(nameMap),
         fetchNotes(nameMap),
+        fetchClientBills(),
       ]);
       setLoadedFor(projectId);
     })();
@@ -699,25 +765,48 @@ export default function SubcontractorBillingPage() {
   return (
     <div className="flex-1 flex flex-col overflow-hidden font-sans">
       <PageHeader
-        title="Subcontractor Billing"
-        subtitle="Running bills, work orders, retention and TDS for subcontractors"
+        title="Billing & Invoices"
+        subtitle="Bills to your client, and running bills, work orders, retention and TDS for subcontractors"
       >
         <div className="flex items-center gap-2">
+          <select
+            value={projectId}
+            onChange={(e) => setActiveProjectId(e.target.value)}
+            aria-label="Site"
+            className="bg-input border border-border-custom rounded-md px-2 py-1.5 text-xs font-semibold text-foreground max-w-[14rem]"
+          >
+            {!projectId && <option value="">Pick the site</option>}
+            {(sites.length ? sites : projects).map((p) => (
+              <option key={p.id} value={p.id}>{p.project_name || p.name}</option>
+            ))}
+          </select>
+          {!projectId ? null : tab === "client" ? (
+            projectId ? (
+              <Link
+                href={`/c/${companyId}/p/${projectId}/transaction?new=sales_invoice`}
+                className="flex items-center gap-1.5 whitespace-nowrap rounded-md bg-primary px-3.5 py-1.5 text-xs font-bold text-white hover:opacity-90 transition-all"
+              >
+                + New Client Bill
+              </Link>
+            ) : null
+          ) : (
           <button
             onClick={() => {
               if (tab === "wo") setShowWOModal(true);
               else setShowBillModal(true);
             }}
-            className="flex items-center gap-1.5 rounded-md bg-primary px-3.5 py-1.5 text-xs font-bold text-white hover:opacity-90 transition-all cursor-pointer"
+            className="flex items-center gap-1.5 whitespace-nowrap rounded-md bg-primary px-3.5 py-1.5 text-xs font-bold text-white hover:opacity-90 transition-all cursor-pointer"
           >
             {tab === "wo" ? "+ Create Work Order" : "+ Submit RA Bill"}
           </button>
+          )}
         </div>
       </PageHeader>
 
       <div className="px-6 py-2 border-b border-border-custom bg-card shrink-0 overflow-x-auto">
         <SegmentedTabs
           tabs={[
+            { id: "client", label: "Client Bills" },
             { id: "ra-bills", label: "RA Bills (Subcon)" },
             { id: "wo", label: "Work Orders" },
             { id: "notes", label: "Debit/Credit Notes" },
@@ -733,6 +822,128 @@ export default function SubcontractorBillingPage() {
         {/* Workspace Body */}
         <div className="flex-1 overflow-y-auto z-10">
           <PageShell width="wide">
+          {!projectId && projectsLoadingState !== "loading" ? (
+            <EmptyState
+              title={projectsLoadingState === "failed" ? "Could not load your sites" : projects.length ? "Pick a site" : "No sites yet"}
+              description={projectsLoadingState === "failed"
+                ? "Check your internet connection and reload the page."
+                : projects.length
+                ? "Bills are kept site by site. Pick the site at the top right to see its client bills, subcontractor bills and work orders."
+                : "Add your first site on the Projects page, then come back here to bill the client and the subcontractors."}
+            />
+          ) : (<>
+
+          {/* TAB: Client Bills (sales invoices raised to the client) */}
+          {tab === "client" && (() => {
+            const live = clientBills.filter((b) => String(b.status).toLowerCase() !== "cancelled");
+            const today = new Date().toISOString().slice(0, 10);
+            const dueOf = (b: ClientBill) => Math.max(0, b.total - b.received);
+            const billed = live.reduce((x, b) => x + b.total, 0);
+            const received = live.reduce((x, b) => x + Math.min(b.received, b.total), 0);
+            const overdue = live.filter((b) => dueOf(b) > 0 && b.dueDate && b.dueDate.slice(0, 10) < today);
+            const retention = live.reduce((x, b) => x + b.retention, 0);
+            const cards = [
+              { label: "Billed to client", value: fmtINR(billed), sub: `${live.length} bill${live.length === 1 ? "" : "s"}`, color: "text-foreground" },
+              { label: "Received", value: fmtINR(received), sub: "Money in against these bills", color: "text-success" },
+              { label: "Still to receive", value: fmtINR(billed - received), sub: `${overdue.length} overdue`, color: overdue.length ? "text-danger" : "text-warning" },
+              { label: "Retention held by client", value: fmtINR(retention), sub: "Kept back from your bills", color: "text-info" },
+            ];
+            return (
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
+                {cards.map((s) => (
+                  <div key={s.label} className="bg-card border border-border-custom rounded-lg p-4">
+                    <span className="text-[10px] font-bold text-muted uppercase tracking-wider block">{s.label}</span>
+                    <span className={`text-2xl font-extrabold mt-1 block ${s.color}`}>{s.value}</span>
+                    <span className="text-[10px] text-muted block mt-0.5">{s.sub}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="bg-card border border-border-custom rounded-lg overflow-hidden">
+                <div className="px-5 py-4 border-b border-border-custom">
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-muted">Bills raised to the client</h2>
+                  <p className="text-[11px] text-muted mt-1">
+                    Approve a bill once it is checked. To record money the client paid, use Payment In on this site&apos;s Transaction tab. It is set against the oldest approved bill first.
+                  </p>
+                </div>
+                {billingLoading ? (
+                  <div className="px-5 py-8 text-xs text-muted">Loading...</div>
+                ) : clientBills.length === 0 ? (
+                  <EmptyState
+                    title="No client bills yet"
+                    description="Bill your client for work done, for example a running bill for piles completed this month. Press New Client Bill to make one."
+                    action={projectId ? { label: "+ New Client Bill", href: `/c/${companyId}/p/${projectId}/transaction?new=sales_invoice` } : undefined}
+                  />
+                ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left whitespace-nowrap">
+                    <thead>
+                      <tr className="border-b border-border-custom text-muted">
+                        <th className="px-5 py-3 font-bold">Bill Number</th>
+                        <th className="px-5 py-3 font-bold">Date</th>
+                        <th className="px-5 py-3 font-bold">Client</th>
+                        <th className="px-5 py-3 font-bold text-right">Bill Amount</th>
+                        <th className="px-5 py-3 font-bold text-right">Received</th>
+                        <th className="px-5 py-3 font-bold text-right">Still Due</th>
+                        <th className="px-5 py-3 font-bold">Due Date</th>
+                        <th className="px-5 py-3 font-bold">Status</th>
+                        <th className="px-5 py-3 font-bold text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {clientBills.map((b) => {
+                        const cancelled = String(b.status).toLowerCase() === "cancelled";
+                        const due = cancelled ? 0 : dueOf(b);
+                        const late = due > 0 && !!b.dueDate && b.dueDate.slice(0, 10) < today;
+                        return (
+                          <tr key={b.id} className={`border-b border-border-custom ${cancelled ? "opacity-50" : ""}`}>
+                            <td className="px-5 py-3.5 font-bold text-foreground">{b.number}</td>
+                            <td className="px-5 py-3.5 text-muted">{b.date ? formatDate(b.date) : ""}</td>
+                            <td className="px-5 py-3.5 text-foreground font-semibold">{b.client}</td>
+                            <td className="px-5 py-3.5 text-right font-bold text-foreground">{fmtINR(b.total)}</td>
+                            <td className="px-5 py-3.5 text-right text-success">{fmtINR(Math.min(b.received, b.total))}</td>
+                            <td className={`px-5 py-3.5 text-right font-bold ${late ? "text-danger" : "text-foreground"}`}>{fmtINR(due)}</td>
+                            <td className={`px-5 py-3.5 ${late ? "text-danger font-semibold" : "text-muted"}`}>
+                              {b.dueDate ? formatDate(b.dueDate) : "Not set"}{late ? " (overdue)" : ""}
+                            </td>
+                            <td className="px-5 py-3.5">
+                              <Badge tone={cancelled ? "neutral" : !b.approved ? "warning" : due <= 0 ? "success" : b.received > 0 ? "warning" : "info"}>
+                                {cancelled ? "Cancelled" : !b.approved ? "Waiting for approval" : due <= 0 ? "Fully received" : b.received > 0 ? "Part received" : "Not received"}
+                              </Badge>
+                            </td>
+                            <td className="px-5 py-3.5 text-right space-x-3">
+                              {!cancelled && !b.approved && (
+                                <button
+                                  type="button"
+                                  disabled={approvingClientBill === b.id}
+                                  onClick={() => approveClientBill(b.id)}
+                                  className="text-success hover:underline font-bold cursor-pointer disabled:opacity-50"
+                                >
+                                  {approvingClientBill === b.id ? "Approving..." : "Approve"}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try { await downloadWithAuth(`/billing/bills/${b.id}/pdf`); }
+                                  catch { alert("Could not download this bill. Please try again."); }
+                                }}
+                                className="text-primary hover:underline font-bold cursor-pointer"
+                              >
+                                Download
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                )}
+              </div>
+            </div>
+            );
+          })()}
 
           {/* TAB: RA Bills */}
           {tab === "ra-bills" && (
@@ -1083,6 +1294,7 @@ export default function SubcontractorBillingPage() {
               </div>
             </div>
           )}
+          </>)}
 
           </PageShell>
         </div>
