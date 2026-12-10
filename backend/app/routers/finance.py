@@ -844,6 +844,14 @@ def delete_bank_account(account_id: uuid.UUID, db: Session = Depends(get_db), cu
         raise HTTPException(status_code=404, detail="Bank account not found")
     get_company_membership(db, current_user, acc.company_id)
     require_permission(db, current_user, acc.company_id, "finance:edit")
+    # Payments keep their amount but would lose the account they moved
+    # through, and that money would quietly leave the company balance.
+    used = db.query(func.count(Payment.id)).filter(Payment.account_id == acc.id).scalar() or 0
+    if used:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{used} payment{'s' if used != 1 else ''} went through this account, so it cannot be deleted. Delete those payments first, or keep the account.",
+        )
     from app.routers.delete_logs import log_deletion
     log_deletion(db, acc.company_id, "bank_account", acc.id, f"Bank Account: {acc.bank_name} - {acc.account_number}", deleted_by=current_user.name)
     db.delete(acc)
@@ -1292,6 +1300,9 @@ class TransactionRow(BaseModel):
     # The library party this entry belongs to, so the Party tab can list one
     # party's bills and payments. None for walk-in or unlinked entries.
     party_id: Optional[str] = None
+    # The bank account a payment went through, so Accounts can list one
+    # account's movements. None for cash and for bills.
+    account_id: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -1439,6 +1450,7 @@ def get_company_transactions(
             balance_due=float(p.unsettled_amount or 0.0),
             mode=p.payment_method or "",
             party_id=library_party_id(p.party_company_user_id, party),
+            account_id=str(p.account_id) if p.account_id else None,
         ))
 
     # Company balance = cash wallet + all bank account balances

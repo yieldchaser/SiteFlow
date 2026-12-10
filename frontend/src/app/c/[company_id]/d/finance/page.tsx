@@ -50,7 +50,8 @@ type TxnRowLite = { status?: string; kind?: string; type?: string; details?: str
 type PRPay = { id?: string; paid_amount?: number; payment_mode?: string; payment_date?: string; deduction?: number; tds?: number; reference_no?: string; remarks?: string };
 type PRRow = { status?: string; approval_status?: string; amount?: number; still_due?: number; settled_total?: number; payment?: { balance_due?: number | string | null } | null };
 // A transaction row as the party statement reads it.
-type StatementRow = TxnRowLite & { date?: string; amount?: number; balance_due?: number; project_name?: string; party_id?: string | null };
+type StatementRow = TxnRowLite & { date?: string; amount?: number; balance_due?: number; project_name?: string; party_id?: string | null; account_id?: string | null; party?: string };
+type BankEdit = { id: string; bank_name: string; account_number: string; ifsc_code: string; account_holder_name: string; upi_id: string; bank_address: string };
 type StatementParty = { id: string; name: string; party_type?: string; party_id_custom?: string; phone?: string; to_pay?: number; to_receive?: number; advance_paid?: number; advance_received?: number };
 
 interface LedgerEntry {
@@ -245,6 +246,10 @@ export default function FinancePage() {
   const [cashRunning, setCashRunning] = useState(0);
   const [paymentRequests, setPaymentRequests] = useState<any[]>([]);
   const [showAddBankModal, setShowAddBankModal] = useState(false);
+  // Bank account being edited, and the account whose movements are open.
+  const [editBank, setEditBank] = useState<BankEdit | null>(null);
+  const [savingBank, setSavingBank] = useState(false);
+  const [movementsOf, setMovementsOf] = useState<{ title: string; accountId: string | null } | null>(null);
   const [newBank, setNewBank] = useState({ name: "", holder: "", number: "", ifsc: "", upi: "", iban: "", address: "", balance: "" });
   const [showAddCashModal, setShowAddCashModal] = useState(false);
   const [newCash, setNewCash] = useState({ name: "Cash Account", opening: "" });
@@ -844,8 +849,36 @@ export default function FinancePage() {
     }
   };
 
+  const handleSaveBankEdit = async () => {
+    if (!editBank || savingBank) return;
+    if (!editBank.bank_name.trim() || !editBank.account_number.trim()) {
+      alert("Bank name and account number are needed.");
+      return;
+    }
+    setSavingBank(true);
+    try {
+      const { id, ...body } = editBank;
+      const res = await fetch(`${getApiHost()}/apis/v3/finance/accounts/${id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", ...(authHeaders() || {}) },
+        body: JSON.stringify({ ...body, ifsc_code: body.ifsc_code.trim().toUpperCase() }),
+      });
+      if (res.ok) {
+        const u = await res.json();
+        setBankAccounts(prev => prev.map(b => (b.id === u.id ? u : b)));
+        setEditBank(null);
+      } else {
+        alert((await readErrorDetail(res)) || "Could not save the bank account");
+      }
+    } catch {
+      alert("Could not reach the server to save the bank account");
+    } finally {
+      setSavingBank(false);
+    }
+  };
+
   const handleDeleteBankAccount = async (accId: string) => {
-    if (!confirm("Are you sure you want to delete this bank account?")) return;
+    if (!confirm("Delete this bank account? Its balance stops counting in the company balance.")) return;
     try {
       const res = await fetch(`${getApiHost()}/apis/v3/finance/accounts/${accId}`, {
         method: "DELETE",
@@ -2398,10 +2431,28 @@ export default function FinancePage() {
           })()}
 
           {/* ── CASH & BANK ACCOUNTS TAB ── */}
-          {tab === "accounts" && (
+          {tab === "accounts" && (() => {
+            const cashNow = cashAccount ? cashRunning : Number(txnSummary.cash_balance || 0);
+            const bankNow = bankAccounts.reduce((a, acc) => a + Number(acc.balance || 0), 0);
+            return (
             <div className="space-y-6">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="bg-card border border-border-custom rounded-lg p-3">
+                  <div className="text-[10px] font-bold text-muted uppercase tracking-wider">Cash in hand</div>
+                  <div className="text-lg font-extrabold text-foreground">{inr(cashNow)}</div>
+                </div>
+                <div className="bg-card border border-border-custom rounded-lg p-3">
+                  <div className="text-[10px] font-bold text-muted uppercase tracking-wider">In banks</div>
+                  <div className="text-lg font-extrabold text-foreground">{inr(bankNow)}</div>
+                  <div className="text-[10px] text-muted">{bankAccounts.length} account{bankAccounts.length === 1 ? "" : "s"}</div>
+                </div>
+                <div className="bg-card border border-border-custom rounded-lg p-3">
+                  <div className="text-[10px] font-bold text-muted uppercase tracking-wider">Total money</div>
+                  <div className="text-lg font-extrabold text-success">{inr(cashNow + bankNow)}</div>
+                </div>
+              </div>
               <div className="flex justify-between items-center">
-                <div className="text-xs text-muted">List and manage central business bank accounts, UPI configurations, and cash balances.</div>
+                <div className="text-xs text-muted">Cash and bank balances move when a payment is recorded with that mode or account.</div>
                 <button
                   onClick={() => setShowAddBankModal(true)}
                   className="bg-primary hover:bg-primary/95 text-white text-xs font-bold px-4 py-2.5 rounded-lg transition-all"
@@ -2415,7 +2466,7 @@ export default function FinancePage() {
                 <div className="flex justify-between items-center">
                   <p className="text-[10px] text-muted font-bold uppercase tracking-wider">Cash Account</p>
                   {!cashAccount && (
-                    <button onClick={() => setShowAddCashModal(true)} className="bg-primary hover:bg-primary/95 text-white text-[10px] font-bold px-3 py-1.5 rounded-lg transition-all">+ New Cash Account</button>
+                    <button onClick={() => setShowAddCashModal(true)} className="bg-primary hover:bg-primary/95 text-white text-[10px] font-bold px-3 py-1.5 rounded-lg transition-all">Set opening cash</button>
                   )}
                 </div>
                 {cashAccount ? (
@@ -2430,6 +2481,7 @@ export default function FinancePage() {
                       </div>
                     </div>
                     <div className="flex items-center gap-4">
+                      <button onClick={() => setMovementsOf({ title: cashAccount.name || "Cash", accountId: null })} className="text-[11px] text-primary hover:underline cursor-pointer">Movements</button>
                       <div className="text-right">
                         <p className="text-[8px] text-muted uppercase tracking-wider">Running Balance</p>
                         <span className="text-base font-bold text-foreground">{inr(cashRunning)}</span>
@@ -2437,8 +2489,12 @@ export default function FinancePage() {
                     </div>
                   </div>
                 ) : (
-                  <div className="bg-card border border-dashed border-border-custom rounded-xl p-8 text-center text-muted text-xs">
-                    No cash account configured. Click "+ New Cash Account" to set an opening balance.
+                  <div className="bg-card border border-dashed border-border-custom rounded-xl p-4 flex items-center justify-between gap-3 text-xs">
+                    <div>
+                      <div className="font-bold text-foreground">Cash in hand {inr(cashNow)}</div>
+                      <div className="text-muted mt-0.5">From cash payments recorded so far. Set an opening cash balance to include cash you had before starting SiteFlow.</div>
+                    </div>
+                    <button onClick={() => setMovementsOf({ title: "Cash", accountId: null })} className="text-[11px] text-primary hover:underline cursor-pointer whitespace-nowrap">Movements</button>
                   </div>
                 )}
               </div>
@@ -2468,6 +2524,8 @@ export default function FinancePage() {
                           </div>
                           
                           <div className="flex items-center gap-2">
+                            <button type="button" onClick={() => setMovementsOf({ title: `${acc.bank_name} ${acc.account_number ? `(…${String(acc.account_number).slice(-4)})` : ""}`, accountId: String(acc.id) })} className="text-[11px] text-primary hover:underline cursor-pointer">Movements</button>
+                            <button type="button" onClick={() => setEditBank({ id: String(acc.id), bank_name: acc.bank_name || "", account_number: acc.account_number || "", ifsc_code: acc.ifsc_code || "", account_holder_name: acc.account_holder_name || "", upi_id: acc.upi_id || "", bank_address: acc.bank_address || "" })} className="text-[11px] px-2 py-1 rounded border border-border-custom text-foreground hover:bg-elevated cursor-pointer">Edit</button>
                             <button
                               type="button"
                               onClick={() => handleDeleteBankAccount(acc.id)}
@@ -2489,14 +2547,18 @@ export default function FinancePage() {
                             <span className="text-muted block uppercase font-medium text-[8px] tracking-wider">IFSC Code</span>
                             <span className="text-foreground font-semibold mt-0.5 block font-sans">{acc.ifsc_code || "—"}</span>
                           </div>
-                          <div>
-                            <span className="text-muted block uppercase font-medium text-[8px] tracking-wider">UPI</span>
-                            <span className="text-foreground font-semibold mt-0.5 block">{acc.upi_id || "—"}</span>
-                          </div>
-                          <div>
-                            <span className="text-muted block uppercase font-medium text-[8px] tracking-wider">IBAN No</span>
-                            <span className="text-foreground font-semibold mt-0.5 block font-sans">{acc.iban || "Not provided"}</span>
-                          </div>
+                          {acc.upi_id && (
+                            <div>
+                              <span className="text-muted block uppercase font-medium text-[8px] tracking-wider">UPI</span>
+                              <span className="text-foreground font-semibold mt-0.5 block">{acc.upi_id}</span>
+                            </div>
+                          )}
+                          {acc.iban && (
+                            <div>
+                              <span className="text-muted block uppercase font-medium text-[8px] tracking-wider">IBAN No</span>
+                              <span className="text-foreground font-semibold mt-0.5 block font-sans">{acc.iban}</span>
+                            </div>
+                          )}
                           <div className="col-span-2">
                             <span className="text-muted block uppercase font-medium text-[8px] tracking-wider">Running Balance</span>
                             <span className="text-foreground font-bold mt-0.5 block text-xs">{inr(acc.balance)}</span>
@@ -2514,7 +2576,8 @@ export default function FinancePage() {
                 </div>
               </div>
             </div>
-          )}
+            );
+          })()}
 
           {/* ── PROJECT P&L TAB ── */}
           {tab === "pl" && (
@@ -2741,6 +2804,82 @@ export default function FinancePage() {
           </PageShell>
         </div>
       </div>
+
+      {/* ── Edit Bank Account ── */}
+      {editBank && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-end" onClick={() => setEditBank(null)}>
+          <div className="bg-card w-full max-w-md h-full border-l border-border-custom p-6 flex flex-col gap-3 overflow-y-auto text-xs" onClick={(e) => e.stopPropagation()}>
+            <div className="flex justify-between items-center border-b border-border-custom pb-3">
+              <h3 className="text-sm font-bold text-foreground">Edit bank account</h3>
+              <button onClick={() => setEditBank(null)} className="text-muted hover:text-foreground cursor-pointer"><Icon name="close" className="w-4 h-4" /></button>
+            </div>
+            {([
+              ["bank_name", "Bank name"],
+              ["account_number", "Account number"],
+              ["ifsc_code", "IFSC"],
+              ["account_holder_name", "Account holder"],
+              ["upi_id", "UPI ID (optional)"],
+              ["bank_address", "Branch address (optional)"],
+            ] as const).map(([key, label]) => (
+              <label key={key} className="block">
+                <span className="text-[10px] font-bold text-muted uppercase tracking-wider">{label}</span>
+                <input value={editBank[key]} onChange={(e) => setEditBank({ ...editBank, [key]: e.target.value })} className="mt-1 w-full bg-input border border-border-custom rounded-md p-2 text-foreground focus:outline-none focus:border-primary" />
+              </label>
+            ))}
+            <p className="text-[11px] text-muted">The balance is not edited here: it moves with the payments recorded through this account.</p>
+            <div className="mt-auto flex justify-end gap-2 pt-3">
+              <button onClick={() => setEditBank(null)} className="px-4 py-2 text-muted hover:text-foreground cursor-pointer">Cancel</button>
+              <button onClick={handleSaveBankEdit} disabled={savingBank} className="px-4 py-2 bg-primary text-white font-bold rounded-md disabled:opacity-50 cursor-pointer">{savingBank ? "Saving..." : "Save"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Account Movements Drawer ── */}
+      {movementsOf && (() => {
+        const rows = ((txnSummary.transactions || []) as StatementRow[])
+          .filter((t) => t.kind === "payment")
+          .filter((t) => movementsOf.accountId
+            ? String(t.account_id || "") === movementsOf.accountId
+            : !t.account_id && String(t.mode || "").toLowerCase().includes("cash"))
+          .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+        const inSum = rows.filter((t) => t.type === "Payment In").reduce((a, t) => a + Number(t.amount || 0), 0);
+        const outSum = rows.filter((t) => t.type !== "Payment In").reduce((a, t) => a + Number(t.amount || 0), 0);
+        return (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-end" onClick={() => setMovementsOf(null)}>
+            <div className="bg-background border-l border-border-custom w-full max-w-xl h-full flex flex-col overflow-hidden text-xs" onClick={(e) => e.stopPropagation()}>
+              <div className="px-6 py-4 border-b border-border-custom flex items-start justify-between">
+                <div>
+                  <span className="text-[9px] uppercase tracking-wider font-extrabold text-primary">Money in and out</span>
+                  <h2 className="text-base font-extrabold text-foreground mt-1">{movementsOf.title}</h2>
+                  <div className="text-[11px] text-muted mt-0.5">In {inr(inSum)} · Out {inr(outSum)}</div>
+                </div>
+                <button onClick={() => setMovementsOf(null)} className="text-muted hover:text-foreground cursor-pointer inline-flex items-center gap-1"><Icon name="close" className="w-4 h-4" /> Close</button>
+              </div>
+              <div className="flex-1 overflow-y-auto">
+                {rows.length === 0 ? (
+                  <div className="p-8 text-center text-muted">No payments have gone through {movementsOf.accountId ? "this account" : "cash"} yet.</div>
+                ) : (
+                  <table className="w-full text-left">
+                    <tbody className="divide-y divide-border-custom/40">
+                      {rows.map((t, i) => (
+                        <tr key={i} className="hover:bg-elevated/40 cursor-pointer" onClick={() => { setMovementsOf(null); setSelectedVoucher(t as unknown as Transaction); }}>
+                          <td className="p-3 text-muted whitespace-nowrap">{t.date ? formatDate(t.date) : ""}</td>
+                          <td className="p-3">
+                            <div className="font-bold text-foreground">{t.party || "—"}</div>
+                            <div className="text-[10px] text-muted">{[t.details, t.project_name].filter(Boolean).join(" · ")}</div>
+                          </td>
+                          <td className={`p-3 text-right font-bold whitespace-nowrap ${t.type === "Payment In" ? "text-success" : "text-foreground"}`}>{t.type === "Payment In" ? "+" : "−"}{inr(Number(t.amount || 0))}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ── Party Statement Drawer ── */}
       {statementParty && (() => {
