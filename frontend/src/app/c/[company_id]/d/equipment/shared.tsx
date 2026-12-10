@@ -376,6 +376,10 @@ export function MachineCard({
           {hired && <span>{hasRate(eq) ? " · " : ""}Paid by hire bill</span>}
         </div>
 
+        {canMove && !onSite && eq.status !== "inactive" && (
+          <div className="text-[11px] text-muted">Send to site to start daily logs.</div>
+        )}
+
         <div className="flex flex-wrap gap-2 mt-auto pt-1">
           {canMove && !onSite && eq.status !== "inactive" && (
             <button type="button" onClick={() => onSend(eq)} className={`${btn} bg-success/10 border border-success/20 text-success`}>

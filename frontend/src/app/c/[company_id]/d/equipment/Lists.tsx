@@ -170,7 +170,7 @@ export function LogBook({
           title="No log lines yet"
           description={
             month || siteFilter || machineFilter
-              ? "Nothing was logged for this choice. Try All months, or another machine or site."
+              ? "Nothing was logged for this choice. Try All months, or another machine or site. Daily logs start once a machine is on a site: press Send to site on its card, then Daily log."
               : "A machine's daily hours show here once it is on a site. Send a machine to a site, then use Daily log on its card."
           }
           action={onSendHint ? { label: "Go to Machines", onClick: onSendHint } : undefined}

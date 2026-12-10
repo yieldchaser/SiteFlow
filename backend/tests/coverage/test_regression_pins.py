@@ -823,6 +823,15 @@ def test_pin_R2_124_equipment_empty_states():
     assert "No machines at this site" in p, "R2-124 equipment empty state regressed"
 
 
+def test_pin_equipment_daily_log_is_findable():
+    # A rig in the yard has no Daily log button; the card and the filtered
+    # Log book empty state must both tell the user to send it to a site first.
+    card = _read_frontend("src/app/c/[company_id]/d/equipment/shared.tsx")
+    lists = _read_frontend("src/app/c/[company_id]/d/equipment/Lists.tsx")
+    assert "Send to site to start daily logs." in card, "yard card lost its daily-log hint"
+    assert "Daily logs start once a machine is on a site" in lists, "filtered Log book empty state lost its daily-log hint"
+
+
 def test_pin_R2_208_safety_attendee_count_guard():
     src = _read("app/routers/safety.py")
     assert "attendee_count: int = Field(0, ge=0)" in src, "R2-208 toolbox attendee count guard regressed"
