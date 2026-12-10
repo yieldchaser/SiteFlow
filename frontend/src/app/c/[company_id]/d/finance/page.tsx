@@ -46,6 +46,9 @@ interface Transaction {
 
 // The fields the transaction list reads to label a row.
 type TxnRowLite = { status?: string; kind?: string; type?: string; details?: string; mode?: string; ref?: string };
+// A payment request and one of its payments, as the Payment Requests tab reads them.
+type PRPay = { id?: string; paid_amount?: number; payment_mode?: string; payment_date?: string; deduction?: number; tds?: number; reference_no?: string; remarks?: string };
+type PRRow = { status?: string; approval_status?: string; amount?: number; still_due?: number; settled_total?: number; payment?: { balance_due?: number | string | null } | null };
 // A transaction row as the party statement reads it.
 type StatementRow = TxnRowLite & { date?: string; amount?: number; balance_due?: number; project_name?: string; party_id?: string | null };
 type StatementParty = { id: string; name: string; party_type?: string; party_id_custom?: string; phone?: string; to_pay?: number; to_receive?: number; advance_paid?: number; advance_received?: number };
@@ -250,6 +253,8 @@ export default function FinancePage() {
   const [prStep, setPrStep] = useState<"type" | "form">("type");
   const [prType, setPrType] = useState<any>(null);
   const [selectedPR, setSelectedPR] = useState<any>(null);
+  // Which payment requests the list shows.
+  const [prFilter, setPrFilter] = useState<"all" | "approval" | "to_pay" | "paid" | "rejected">("all");
   const [showRecordPaymentModal, setShowRecordPaymentModal] = useState(false);
   const [prPayment, setPrPayment] = useState({ date: "", mode: "Cash", paidAmount: "", deduction: "0", tds: "0", remarks: "", referenceNo: "", attachmentName: "", accountId: "" });
   const [usersList, setUsersList] = useState<any[]>([]);
@@ -2260,10 +2265,57 @@ export default function FinancePage() {
           )}
 
           {/* ── PAYMENT REQUESTS TAB ── */}
-          {tab === "payment_requests" && (
-            <div className="space-y-6">
-              <div className="flex justify-between items-center">
-                <div className="text-xs text-muted">Record and track internal payment requests, milestone requests, and supplier payments.</div>
+          {tab === "payment_requests" && (() => {
+            const prDue = (r: PRRow) => Number(r.still_due ?? prStillDue(r));
+            const waitingApproval = (r: PRRow) => String(r.approval_status || "").toLowerCase() === "pending" && !["Rejected", "Cancelled"].includes(r.status || "");
+            const toPay = (r: PRRow) => !["Paid", "Rejected", "Cancelled"].includes(r.status || "") && String(r.approval_status || "").toLowerCase() !== "rejected" && prDue(r) > 0;
+            const groups = {
+              approval: paymentRequests.filter(waitingApproval),
+              to_pay: paymentRequests.filter(toPay),
+              paid: paymentRequests.filter((r) => r.status === "Paid"),
+              rejected: paymentRequests.filter((r) => r.status === "Rejected" || String(r.approval_status || "").toLowerCase() === "rejected"),
+            };
+            const shown = prFilter === "all" ? paymentRequests : groups[prFilter];
+            const sumAmt = (rows: PRRow[], f: (r: PRRow) => number) => rows.reduce((a, r) => a + f(r), 0);
+            const prStatusText = (r: PRRow) => {
+              if (r.status === "Rejected" || String(r.approval_status || "").toLowerCase() === "rejected") return "Rejected";
+              const appr = String(r.approval_status || "").toLowerCase() === "approved";
+              if (r.status === "Paid") return appr ? "Paid" : "Paid, not approved";
+              if (r.status === "Partially Paid") return appr ? "Part paid" : "Part paid, not approved";
+              return appr ? "Approved, to pay" : "Waiting approval";
+            };
+            const chip = (key: typeof prFilter, label: string, count: number) => (
+              <button key={key} onClick={() => setPrFilter(key)} className={`px-3 py-1 rounded-full border text-[11px] font-medium cursor-pointer ${prFilter === key ? "border-primary bg-primary/15 text-primary" : "border-border-custom text-muted hover:bg-elevated"}`}>
+                {label} <span className="opacity-70">{count}</span>
+              </button>
+            );
+            return (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="bg-card border border-border-custom rounded-lg p-3">
+                  <div className="text-[10px] font-bold text-muted uppercase tracking-wider">Waiting approval</div>
+                  <div className="text-lg font-extrabold text-warning">{inr(sumAmt(groups.approval, (r) => Number(r.amount || 0)))}</div>
+                  <div className="text-[10px] text-muted">{groups.approval.length} request{groups.approval.length === 1 ? "" : "s"}</div>
+                </div>
+                <div className="bg-card border border-border-custom rounded-lg p-3">
+                  <div className="text-[10px] font-bold text-muted uppercase tracking-wider">Still to pay</div>
+                  <div className="text-lg font-extrabold text-danger">{inr(sumAmt(groups.to_pay, prDue))}</div>
+                  <div className="text-[10px] text-muted">{groups.to_pay.length} request{groups.to_pay.length === 1 ? "" : "s"}</div>
+                </div>
+                <div className="bg-card border border-border-custom rounded-lg p-3">
+                  <div className="text-[10px] font-bold text-muted uppercase tracking-wider">Paid so far</div>
+                  <div className="text-lg font-extrabold text-success">{inr(sumAmt(paymentRequests, (r) => Number(r.settled_total || 0)))}</div>
+                  <div className="text-[10px] text-muted">across all requests</div>
+                </div>
+              </div>
+              <div className="flex flex-wrap justify-between items-center gap-2">
+                <div className="flex flex-wrap gap-2">
+                  {chip("all", "All", paymentRequests.length)}
+                  {chip("approval", "Waiting approval", groups.approval.length)}
+                  {chip("to_pay", "To pay", groups.to_pay.length)}
+                  {chip("paid", "Paid", groups.paid.length)}
+                  {chip("rejected", "Rejected", groups.rejected.length)}
+                </div>
                 <button
                   onClick={() => { setPrStep("type"); setPrType(null); setNewRequest({ partyId: "", amount: "", details: "", dueDate: "", requestType: "", extra: "" }); setShowAddRequestModal(true); }}
                   className="bg-primary text-white text-xs font-bold px-4 py-2.5 rounded-md cursor-pointer"
@@ -2276,46 +2328,59 @@ export default function FinancePage() {
                 <table className="w-full text-xs text-left">
                   <thead>
                       <tr className="border-b border-border-custom text-muted font-bold uppercase tracking-wider text-[9px]">
-                        <th className="px-5 py-3">Request No.</th>
-                        <th className="px-5 py-3">Created At</th>
-                        <th className="px-5 py-3">Party Name</th>
+                        <th className="px-5 py-3">Request</th>
+                        <th className="px-5 py-3">Party</th>
                         <th className="px-5 py-3">Type</th>
-                        <th className="px-5 py-3">Requested Amount</th>
-                        <th className="px-5 py-3">Particulars / Details</th>
+                        <th className="px-5 py-3 text-right">Amount</th>
+                        <th className="px-5 py-3">For</th>
                         <th className="px-5 py-3">Status</th>
-                        <th className="px-5 py-3">Due Date</th>
+                        <th className="px-5 py-3">Pay by</th>
                       </tr>
                   </thead>
                   <tbody>
-                    {paymentRequests.length === 0 ? (
+                    {shown.length === 0 ? (
                       <tr>
-                        <td colSpan={8} className="p-8">
-                          <EmptyState
-                            title="No active payment requests found"
-                            description="Payment requests submitted for approval will appear here."
-                          />
+                        <td colSpan={7} className="p-8">
+                          {paymentRequests.length === 0 ? (
+                            <EmptyState
+                              title="No payment requests yet"
+                              description="Raise one when a site needs money for labour, a supplier or expenses; it waits here for approval and payment."
+                            />
+                          ) : (
+                            <p className="text-center text-muted">No requests in this view.</p>
+                          )}
                         </td>
                       </tr>
                     ) : (
-                      paymentRequests.map((req) => (
+                      shown.map((req) => (
                         <tr key={req.id} onClick={() => setSelectedPR(req)} className="border-t border-border-custom hover:bg-elevated cursor-pointer transition-colors">
-                          <td className="px-5 py-3 text-foreground font-sans font-bold">{req.request_no || "—"}</td>
-                          <td className="px-5 py-3 text-muted font-sans">
-                            {formatDate(req.created_at)}
+                          <td className="px-5 py-3 font-sans">
+                            <div className="text-foreground font-bold">{req.request_no || "—"}</div>
+                            <div className="text-[10px] text-muted">{formatDate(req.created_at)}</div>
                           </td>
-                          <td className="px-5 py-3 font-semibold text-foreground">{req.party_name}</td>
+                          <td className="px-5 py-3">
+                            <div className="font-semibold text-foreground">{req.party_name}</div>
+                            {req.project_name && <div className="text-[10px] text-muted">{req.project_name}</div>}
+                          </td>
                           <td className="px-5 py-3 text-muted">{req.request_type || "—"}</td>
-                          <td className="px-5 py-3 text-foreground font-bold font-sans">{inr(req.amount)}</td>
+                          <td className="px-5 py-3 text-right font-sans whitespace-nowrap">
+                            <div className="text-foreground font-bold">{inr(req.amount)}</div>
+                            {Number(req.settled_total || 0) > 0 && prDue(req) > 0 && (
+                              <div className="text-[10px] text-warning">{inr(Number(req.settled_total))} paid · {inr(prDue(req))} due</div>
+                            )}
+                          </td>
                           <td className="px-5 py-3 text-muted">{req.details}</td>
                           <td className="px-5 py-3">
-                            <span className={`px-2 py-0.5 rounded text-[8px] font-bold border ${
-                              req.status === "Approved" || req.status === "Paid"
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold border whitespace-nowrap ${
+                              prStatusText(req) === "Paid"
                                 ? "bg-success/10 border-success/20 text-success"
-                                : req.status === "Rejected"
+                                : prStatusText(req) === "Rejected"
                                 ? "bg-danger/10 border-danger/20 text-danger"
+                                : prStatusText(req) === "Approved, to pay"
+                                ? "bg-primary/10 border-primary/20 text-primary"
                                 : "bg-warning/10 border-warning/20 text-warning"
                             }`}>
-                              {req.status.toUpperCase()}
+                              {prStatusText(req)}
                             </span>
                           </td>
                           <td className={`px-5 py-3 font-sans ${req.due_date && !["Paid", "Rejected", "Cancelled"].includes(req.status) && String(req.due_date).slice(0, 10) < todayLocalISO() ? "text-danger font-semibold" : "text-muted"}`}>
@@ -2329,7 +2394,8 @@ export default function FinancePage() {
                 </table>
               </div>
             </div>
-          )}
+            );
+          })()}
 
           {/* ── CASH & BANK ACCOUNTS TAB ── */}
           {tab === "accounts" && (
@@ -3420,9 +3486,9 @@ export default function FinancePage() {
           <div className="bg-card w-full max-w-md h-full border-l border-border-custom shadow-2xl p-6 flex flex-col overflow-y-auto" onClick={e => e.stopPropagation()}>
             <div className="flex justify-between items-start border-b border-border-custom pb-4 mb-5">
               <div>
-                <p className="text-[10px] text-muted font-sans">Voucher: {selectedPR.request_no || "—"}</p>
+                <p className="text-[10px] text-muted font-sans">Request {selectedPR.request_no || "—"} · raised {formatDate(selectedPR.created_at)}</p>
                 <h3 className="text-sm font-bold text-foreground uppercase tracking-wider mt-0.5">{selectedPR.request_type || "Payment request"}</h3>
-                <p className="text-xs text-foreground mt-1">{selectedPR.party_name}</p>
+                <p className="text-xs text-foreground mt-1">{selectedPR.party_name}{selectedPR.project_name ? ` · ${selectedPR.project_name}` : ""}</p>
               </div>
               <button onClick={() => setSelectedPR(null)} className="text-muted hover:text-foreground cursor-pointer"><Icon name="close" className="w-5 h-5" /></button>
             </div>
@@ -3443,7 +3509,7 @@ export default function FinancePage() {
                         ? "bg-danger/10 border-danger/20 text-danger"
                         : "bg-warning/10 border-warning/20 text-warning"
                     }`}>{selectedPR.status.toUpperCase()}</span>
-                    <span className="ml-2 text-[8px] text-muted uppercase">Appr: {formatLabel(selectedPR.approval_status)}</span>
+                    <span className="block text-[10px] text-muted mt-1">Approval: {String(selectedPR.approval_status || "").toLowerCase() === "pending" ? "waiting" : formatLabel(selectedPR.approval_status).toLowerCase()}{selectedPR.approvals_required > 1 ? ` (${selectedPR.approvals_completed || 0} of ${selectedPR.approvals_required} levels)` : ""}</span>
                   </p>
                 </div>
               </div>
@@ -3454,13 +3520,20 @@ export default function FinancePage() {
                 <p className="text-[9px] text-muted mt-2">Due: {selectedPR.due_date ? formatDate(selectedPR.due_date) : "Immediate"}</p>
               </div>
 
-              {selectedPR.payment && (
-                <div className="bg-primary/5 border border-primary/20 rounded-lg p-3">
-                  <p className="text-[9px] text-primary uppercase font-bold mb-1">Payment Recorded</p>
-                  <p className="text-foreground font-sans">{inr(selectedPR.payment.paid_amount)} via {selectedPR.payment.payment_mode} on {formatDate(selectedPR.payment.payment_date)}</p>
-                  <p className="text-[9px] text-muted mt-1">Deduction {inr(Number(selectedPR.payment.deduction) || 0)} · TDS {inr(Number(selectedPR.payment.tds) || 0)} · Balance Due {inr(prStillDue(selectedPR))}</p>
-                  {selectedPR.payment.reference_no && <p className="text-[9px] text-muted mt-1">Ref: {selectedPR.payment.reference_no}</p>}
-                  {selectedPR.payment.remarks && <p className="text-[9px] text-muted mt-1">Remarks: {selectedPR.payment.remarks}</p>}
+              {((selectedPR.payments && selectedPR.payments.length) || selectedPR.payment) && (
+                <div className="bg-primary/5 border border-primary/20 rounded-lg p-3 space-y-2">
+                  <div className="flex justify-between items-baseline">
+                    <p className="text-[9px] text-primary uppercase font-bold">Payments</p>
+                    <p className="text-[10px] text-muted">Paid {inr(Number(selectedPR.settled_total ?? selectedPR.payment?.paid_amount ?? 0))} · Still due <span className={Number(selectedPR.still_due ?? prStillDue(selectedPR)) > 0 ? "text-warning font-bold" : "text-success font-bold"}>{inr(Number(selectedPR.still_due ?? prStillDue(selectedPR)))}</span></p>
+                  </div>
+                  {(selectedPR.payments && selectedPR.payments.length ? selectedPR.payments : [selectedPR.payment]).map((pm: PRPay) => (
+                    <div key={pm.id} className="border-t border-primary/10 pt-2 first:border-t-0 first:pt-0">
+                      <p className="text-foreground font-sans">{inr(Number(pm.paid_amount || 0))} by {String(pm.payment_mode || "").toLowerCase()} on {formatDate(pm.payment_date)}</p>
+                      {(Number(pm.deduction) > 0 || Number(pm.tds) > 0) && <p className="text-[10px] text-muted">Deduction {inr(Number(pm.deduction) || 0)} · TDS {inr(Number(pm.tds) || 0)}</p>}
+                      {pm.reference_no && <p className="text-[10px] text-muted">Ref: {pm.reference_no}</p>}
+                      {pm.remarks && <p className="text-[10px] text-muted">{pm.remarks}</p>}
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
@@ -3489,16 +3562,18 @@ export default function FinancePage() {
                       alert(e?.message || "Network error updating approval status");
                     }
                   }}
-                  disabled={selectedPR.status === "Paid" || selectedPR.approval_status === "Approved" || selectedPR.approval_status === "Rejected"}
+                  disabled={selectedPR.approval_status === "Approved" || selectedPR.approval_status === "Rejected" || (decision === "Rejected" && Number(selectedPR.settled_total || 0) > 0)}
                   className={`flex-1 py-2.5 font-bold rounded-lg text-xs transition-all disabled:opacity-40 ${decision === "Approved" ? "bg-primary text-white hover:bg-primary/95" : "bg-danger/10 border border-danger/20 text-danger"}`}
                 >{decision === "Approved" ? (selectedPR.approval_status === "Approved" ? "Approved" : "Approve") : (selectedPR.approval_status === "Rejected" ? "Rejected" : "Reject")}</button>
                 ))}
               </div>
               <button
-                onClick={() => { setPrPayment({ date: todayLocalISO(), mode: "Cash", paidAmount: String(prStillDue(selectedPR) || ""), deduction: "0", tds: "0", remarks: "", referenceNo: "", attachmentName: "", accountId: "" }); setShowRecordPaymentModal(true); }}
-                disabled={selectedPR.status === "Paid" || selectedPR.status === "Rejected"}
-                className="w-full py-2.5 bg-elevated text-foreground font-bold rounded-lg hover:bg-elevated text-xs transition-all disabled:opacity-40"
-              >Record Payment</button>
+                onClick={() => {
+                  if (String(selectedPR.approval_status || "").toLowerCase() !== "approved" && !confirm("This request is not approved yet. Record a payment anyway?")) return;
+                  setPrPayment({ date: todayLocalISO(), mode: "Cash", paidAmount: String(prStillDue(selectedPR) || ""), deduction: "0", tds: "0", remarks: "", referenceNo: "", attachmentName: "", accountId: "" }); setShowRecordPaymentModal(true); }}
+                disabled={selectedPR.status === "Paid" || selectedPR.status === "Rejected" || Number(selectedPR.still_due ?? prStillDue(selectedPR)) <= 0}
+                className="w-full py-2.5 bg-elevated text-foreground font-bold rounded-lg hover:bg-elevated text-xs transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+              >{selectedPR.status === "Paid" || Number(selectedPR.still_due ?? prStillDue(selectedPR)) <= 0 ? "Fully paid" : "Record Payment"}</button>
               <button
                 onClick={async () => {
                   const paid = selectedPR.payment ? " Money already paid against it goes back to the cash or bank account it came from." : "";

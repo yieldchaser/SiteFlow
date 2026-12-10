@@ -773,6 +773,12 @@ class PaymentRequestResponse(BaseModel):
     request_no: Optional[str] = None
     created_at: datetime
     payment: Optional[dict] = None
+    # Every payment against the request, newest first, and what they add up
+    # to: the drawer used to show only the latest one.
+    payments: List[dict] = []
+    settled_total: float = 0.0
+    still_due: float = 0.0
+    project_name: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -1483,27 +1489,37 @@ def _pr_response(db: Session, req: PaymentRequest, payment_row: Optional[Payment
     # R2-131: the id is a CompanyTeam reference; resolve through the shared
     # helper so external vendors surface their LibraryParty name.
     party_name = resolve_party_name(db, req.party_company_user_id, fallback="Unknown Party")
-    if payment_row is None:
-        payment_row = (
-            db.query(PaymentRequestPayment)
-            .filter(PaymentRequestPayment.payment_request_id == req.id)
-            .order_by(PaymentRequestPayment.created_at.desc())
-            .first()
-        )
-    payment_dict = None
-    if payment_row:
-        payment_dict = {
-            "id": str(payment_row.id),
-            "payment_date": payment_row.payment_date,
-            "payment_mode": payment_row.payment_mode,
-            "paid_amount": payment_row.paid_amount,
-            "deduction": payment_row.deduction,
-            "tds": payment_row.tds,
-            "balance_due": payment_row.balance_due,
-            "remarks": payment_row.remarks,
-            "reference_no": payment_row.reference_no,
-            "attachment_name": payment_row.attachment_name,
+    all_rows = (
+        db.query(PaymentRequestPayment)
+        .filter(PaymentRequestPayment.payment_request_id == req.id)
+        .order_by(PaymentRequestPayment.created_at.desc())
+        .all()
+    )
+    if payment_row is None and all_rows:
+        payment_row = all_rows[0]
+
+    def _as_dict(row):
+        return {
+            "id": str(row.id),
+            "payment_date": row.payment_date,
+            "payment_mode": row.payment_mode,
+            "paid_amount": row.paid_amount,
+            "deduction": row.deduction,
+            "tds": row.tds,
+            "balance_due": row.balance_due,
+            "remarks": row.remarks,
+            "reference_no": row.reference_no,
+            "attachment_name": row.attachment_name,
         }
+
+    payment_dict = _as_dict(payment_row) if payment_row else None
+    settled_total = round(sum(
+        float(r.paid_amount or 0) + float(r.deduction or 0) + float(r.tds or 0) for r in all_rows
+    ), 2)
+    project_name = None
+    if req.project_id:
+        proj = db.query(Project.name).filter(Project.id == req.project_id).first()
+        project_name = proj[0] if proj else None
     levels_required = 0
     if req.approval_rule_id:
         rule = db.query(ApprovalRule).filter(ApprovalRule.id == req.approval_rule_id).first()
@@ -1528,6 +1544,10 @@ def _pr_response(db: Session, req: PaymentRequest, payment_row: Optional[Payment
         request_no=req.request_no,
         created_at=req.created_at,
         payment=payment_dict,
+        payments=[_as_dict(r) for r in all_rows],
+        settled_total=settled_total,
+        still_due=round(max(0.0, float(req.amount or 0) - settled_total), 2),
+        project_name=project_name,
     )
 
 
@@ -1547,7 +1567,7 @@ def get_payment_requests(
     if status:
         from sqlalchemy import func
         q = q.filter(func.lower(PaymentRequest.status) == status.strip().lower())
-    requests = q.all()
+    requests = q.order_by(PaymentRequest.created_at.desc()).all()
     return [_pr_response(db, r) for r in requests]
 
 
@@ -1792,17 +1812,27 @@ def update_payment_request_status(request_id: uuid.UUID, payload: PaymentRequest
             )
             if next_level >= rule.levels:
                 req.approval_status = "Approved"
-                req.status = "Approved"
+                req.status = _status_once_approved(db, req)
             # else: still pending_approval, awaiting further levels — status/approval_status unchanged
         else:
-            req.status = action_status
             req.approval_status = "Approved"
+            req.status = _status_once_approved(db, req) if action_status == "Approved" else action_status
     else:
         req.status = action_status
 
     db.commit()
     db.refresh(req)
     return _pr_response(db, req)
+
+
+def _status_once_approved(db: Session, req: PaymentRequest) -> str:
+    """Approving must not hide money already paid. A request paid (in part)
+    before sign-off used to drop back to plain "Approved", so a part-paid
+    request read as unpaid and a fully paid one could not be approved."""
+    still_due = _pr_amount_still_due(db, req)
+    if float(req.amount or 0) - still_due > MONEY_EPSILON:
+        return "Paid" if still_due <= MONEY_EPSILON else "Partially Paid"
+    return "Approved"
 
 
 @router.delete("/payment-requests/{request_id}", status_code=status.HTTP_204_NO_CONTENT)
