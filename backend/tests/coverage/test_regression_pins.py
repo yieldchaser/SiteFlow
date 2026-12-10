@@ -1110,3 +1110,16 @@ def test_pin_R2_177_work_order_cancel():
 def test_pin_R2_723_active_bills_cancelled_filter():
     src = _read("app/bill_scope.py")
     assert 'status != "Cancelled"' in src
+
+
+def test_pin_finance_request_panel_and_bank_form():
+    # The request panel's "Request Approval" button silently approved; it is
+    # now an honest Approve / Reject pair, plus a Delete. The bank form typed
+    # the branch address into the UPI id and threw IBAN and UPI away, and
+    # every bank card said PRIMARY.
+    src = _read_frontend("src/app/c/[company_id]/d/finance/page.tsx")
+    assert ">Request Approval</button>" not in src, "misleading Request Approval button is back"
+    assert ">Delete request</button>" in src, "payment request delete button lost"
+    assert 'value={newBank.iban}' in src and 'value={newBank.address}' in src, "bank form fields unbound again"
+    assert 'value={newBank.upi} // Map temporary local fields safely' not in src, "branch address written into UPI again"
+    assert '>PRIMARY</Badge>' not in src, "fake PRIMARY badge is back"

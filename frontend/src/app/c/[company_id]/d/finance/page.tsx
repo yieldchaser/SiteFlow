@@ -234,7 +234,7 @@ export default function FinancePage() {
   const [cashRunning, setCashRunning] = useState(0);
   const [paymentRequests, setPaymentRequests] = useState<any[]>([]);
   const [showAddBankModal, setShowAddBankModal] = useState(false);
-  const [newBank, setNewBank] = useState({ name: "", holder: "", number: "", ifsc: "", upi: "", balance: "" });
+  const [newBank, setNewBank] = useState({ name: "", holder: "", number: "", ifsc: "", upi: "", iban: "", address: "", balance: "" });
   const [showAddCashModal, setShowAddCashModal] = useState(false);
   const [newCash, setNewCash] = useState({ name: "Cash Account", opening: "" });
   const [showAddRequestModal, setShowAddRequestModal] = useState(false);
@@ -809,14 +809,16 @@ export default function FinancePage() {
           bank_name: newBank.name,
           account_number: newBank.number,
           ifsc_code: newBank.ifsc,
-          upi_id: newBank.upi || null,
+          upi_id: newBank.upi.trim() || null,
+          iban: newBank.iban.trim() || null,
+          bank_address: newBank.address.trim() || null,
           balance: parseFloat(newBank.balance) || 0.0,
         }),
       });
       if (res.ok) {
         const added = await res.json();
         setBankAccounts([...bankAccounts, added]);
-        setNewBank({ name: "", holder: "", number: "", ifsc: "", upi: "", balance: "" });
+        setNewBank({ name: "", holder: "", number: "", ifsc: "", upi: "", iban: "", address: "", balance: "" });
         setShowAddBankModal(false);
       } else {
         const err = await readErrorDetail(res);
@@ -2365,7 +2367,6 @@ export default function FinancePage() {
                             <div>
                               <div className="text-xs font-bold text-foreground flex items-center gap-1.5">
                                 {acc.bank_name}
-                                <Badge tone="primary" className="font-bold">PRIMARY</Badge>
                               </div>
                               <div className="text-[10px] text-muted mt-0.5">A/C: {acc.account_number}</div>
                             </div>
@@ -2399,16 +2400,18 @@ export default function FinancePage() {
                           </div>
                           <div>
                             <span className="text-muted block uppercase font-medium text-[8px] tracking-wider">IBAN No</span>
-                            <span className="text-foreground font-semibold mt-0.5 block font-sans">Not provided</span>
+                            <span className="text-foreground font-semibold mt-0.5 block font-sans">{acc.iban || "Not provided"}</span>
                           </div>
                           <div className="col-span-2">
                             <span className="text-muted block uppercase font-medium text-[8px] tracking-wider">Running Balance</span>
                             <span className="text-foreground font-bold mt-0.5 block text-xs">{inr(acc.balance)}</span>
                           </div>
-                          <div className="col-span-2">
-                            <span className="text-muted block uppercase font-medium text-[8px] tracking-wider">Opening Balance</span>
-                            <span className="text-foreground font-semibold mt-0.5 block text-[10px]">{inr((acc.opening_balance ?? 0))}</span>
-                          </div>
+                          {Number(acc.opening_balance) > 0 && (
+                            <div className="col-span-2">
+                              <span className="text-muted block uppercase font-medium text-[8px] tracking-wider">Opening Balance</span>
+                              <span className="text-foreground font-semibold mt-0.5 block text-[10px]">{inr(Number(acc.opening_balance))}</span>
+                            </div>
+                          )}
                         </div>
                       </div>
                     ))
@@ -3013,8 +3016,8 @@ export default function FinancePage() {
                   <label className="text-[10px] text-muted uppercase font-bold block mb-1">Bank Address</label>
                   <input
                     type="text"
-                    value={newBank.upi} // Map temporary local fields safely
-                    onChange={e => setNewBank({ ...newBank, upi: e.target.value })}
+                    value={newBank.address}
+                    onChange={e => setNewBank({ ...newBank, address: e.target.value })}
                     placeholder="Bank Branch Address"
                     className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground focus:outline-none focus:border-primary text-xs"
                   />
@@ -3024,6 +3027,8 @@ export default function FinancePage() {
                   <label className="text-[10px] text-muted uppercase font-bold block mb-1">IBAN Number</label>
                   <input
                     type="text"
+                    value={newBank.iban}
+                    onChange={e => setNewBank({ ...newBank, iban: e.target.value })}
                     placeholder="Not provided"
                     className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground focus:outline-none focus:border-primary text-xs"
                   />
@@ -3033,6 +3038,8 @@ export default function FinancePage() {
                   <label className="text-[10px] text-muted uppercase font-bold block mb-1">UPI Number (Optional)</label>
                   <input
                     type="text"
+                    value={newBank.upi}
+                    onChange={e => setNewBank({ ...newBank, upi: e.target.value })}
                     placeholder="e.g. pay@upi"
                     className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground focus:outline-none focus:border-primary text-xs"
                   />
@@ -3298,7 +3305,7 @@ export default function FinancePage() {
             <div className="flex justify-between items-start border-b border-border-custom pb-4 mb-5">
               <div>
                 <p className="text-[10px] text-muted font-sans">Voucher: {selectedPR.request_no || "—"}</p>
-                <h3 className="text-sm font-bold text-foreground uppercase tracking-wider mt-0.5">{selectedPR.request_type || "—"}</h3>
+                <h3 className="text-sm font-bold text-foreground uppercase tracking-wider mt-0.5">{selectedPR.request_type || "Payment request"}</h3>
                 <p className="text-xs text-foreground mt-1">{selectedPR.party_name}</p>
               </div>
               <button onClick={() => setSelectedPR(null)} className="text-muted hover:text-foreground cursor-pointer"><Icon name="close" className="w-5 h-5" /></button>
@@ -3335,7 +3342,7 @@ export default function FinancePage() {
                 <div className="bg-primary/5 border border-primary/20 rounded-lg p-3">
                   <p className="text-[9px] text-primary uppercase font-bold mb-1">Payment Recorded</p>
                   <p className="text-foreground font-sans">{inr(selectedPR.payment.paid_amount)} via {selectedPR.payment.payment_mode} on {formatDate(selectedPR.payment.payment_date)}</p>
-                  <p className="text-[9px] text-muted mt-1">Deduction ₹{selectedPR.payment.deduction} · TDS ₹{selectedPR.payment.tds} · Balance Due ₹{selectedPR.payment.balance_due}</p>
+                  <p className="text-[9px] text-muted mt-1">Deduction {inr(Number(selectedPR.payment.deduction) || 0)} · TDS {inr(Number(selectedPR.payment.tds) || 0)} · Balance Due {inr(prStillDue(selectedPR))}</p>
                   {selectedPR.payment.reference_no && <p className="text-[9px] text-muted mt-1">Ref: {selectedPR.payment.reference_no}</p>}
                   {selectedPR.payment.remarks && <p className="text-[9px] text-muted mt-1">Remarks: {selectedPR.payment.remarks}</p>}
                 </div>
@@ -3344,12 +3351,15 @@ export default function FinancePage() {
 
             <div className="mt-auto pt-5 space-y-2">
               <div className="flex gap-2">
+                {(["Approved", "Rejected"] as const).map((decision) => (
                 <button
+                  key={decision}
                   onClick={async () => {
+                    if (decision === "Rejected" && !confirm("Reject this payment request? It cannot be paid after this.")) return;
                     try {
                       const res = await fetch(`${getApiHost()}/apis/v3/finance/payment-requests/approve/${selectedPR.id}`, {
                         method: "PUT", headers: { "Content-Type": "application/json", ...(authHeaders() || {}) },
-                        body: JSON.stringify({ status: "Approved" }),
+                        body: JSON.stringify({ status: decision }),
                       });
                       if (res.ok) {
                         const u = await res.json();
@@ -3363,15 +3373,38 @@ export default function FinancePage() {
                       alert(e?.message || "Network error updating approval status");
                     }
                   }}
-                  disabled={selectedPR.status === "Paid"}
-                  className="flex-1 py-2.5 bg-primary text-white font-bold rounded-lg hover:bg-primary/95 text-xs transition-all disabled:opacity-40"
-                >Request Approval</button>
+                  disabled={selectedPR.status === "Paid" || selectedPR.approval_status === "Approved" || selectedPR.approval_status === "Rejected"}
+                  className={`flex-1 py-2.5 font-bold rounded-lg text-xs transition-all disabled:opacity-40 ${decision === "Approved" ? "bg-primary text-white hover:bg-primary/95" : "bg-danger/10 border border-danger/20 text-danger"}`}
+                >{decision === "Approved" ? (selectedPR.approval_status === "Approved" ? "Approved" : "Approve") : (selectedPR.approval_status === "Rejected" ? "Rejected" : "Reject")}</button>
+                ))}
               </div>
               <button
                 onClick={() => { setPrPayment({ date: todayLocalISO(), mode: "Cash", paidAmount: String(prStillDue(selectedPR) || ""), deduction: "0", tds: "0", remarks: "", referenceNo: "", attachmentName: "", accountId: "" }); setShowRecordPaymentModal(true); }}
-                disabled={selectedPR.status === "Paid"}
+                disabled={selectedPR.status === "Paid" || selectedPR.status === "Rejected"}
                 className="w-full py-2.5 bg-elevated text-foreground font-bold rounded-lg hover:bg-elevated text-xs transition-all disabled:opacity-40"
               >Record Payment</button>
+              <button
+                onClick={async () => {
+                  const paid = selectedPR.payment ? " Money already paid against it goes back to the cash or bank account it came from." : "";
+                  if (!confirm(`Delete payment request ${selectedPR.request_no || ""}?${paid}`)) return;
+                  try {
+                    const res = await fetch(`${getApiHost()}/apis/v3/finance/payment-requests/${selectedPR.id}`, {
+                      method: "DELETE", headers: { ...(authHeaders() || {}) },
+                    });
+                    if (res.ok) {
+                      setPaymentRequests(paymentRequests.filter(p => p.id !== selectedPR.id));
+                      setSelectedPR(null);
+                      fetchData();
+                    } else {
+                      const err = await readErrorDetail(res);
+                      alert(err || "Could not delete this payment request");
+                    }
+                  } catch (e: unknown) {
+                    alert(e instanceof Error ? e.message : "Network error deleting the payment request");
+                  }
+                }}
+                className="w-full py-2 text-danger font-bold rounded-lg text-[11px] hover:bg-danger/10 transition-all"
+              >Delete request</button>
             </div>
           </div>
         </div>
@@ -3500,6 +3533,7 @@ export default function FinancePage() {
                         setSelectedPR(u);
                         setPaymentRequests(paymentRequests.map(p => p.id === u.id ? u : p));
                         setShowRecordPaymentModal(false);
+                        fetchData();
                       } else {
         const err = await readErrorDetail(res);
         alert(err || 'Action failed');

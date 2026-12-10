@@ -710,6 +710,8 @@ class BankAccountCreate(BaseModel):
     account_number: str
     ifsc_code: str
     upi_id: Optional[str] = None
+    iban: Optional[str] = None
+    bank_address: Optional[str] = None
     balance: float = 0.0
 
 class BankAccountUpdate(BaseModel):
@@ -717,6 +719,8 @@ class BankAccountUpdate(BaseModel):
     bank_name: Optional[str] = None
     account_number: Optional[str] = None
     ifsc_code: Optional[str] = None
+    iban: Optional[str] = None
+    bank_address: Optional[str] = None
     upi_id: Optional[str] = None
     balance: Optional[float] = None
 
@@ -728,7 +732,10 @@ class BankAccountResponse(BaseModel):
     account_number: str
     ifsc_code: str
     upi_id: Optional[str]
+    iban: Optional[str] = None
+    bank_address: Optional[str] = None
     balance: float
+    opening_balance: Optional[float] = 0.0
     created_at: datetime
 
     class Config:
@@ -796,7 +803,11 @@ def create_bank_account(company_id: uuid.UUID, data: BankAccountCreate, db: Sess
         account_number=data.account_number,
         ifsc_code=data.ifsc_code,
         upi_id=data.upi_id,
-        balance=data.balance
+        iban=(data.iban or "").strip() or None,
+        bank_address=(data.bank_address or "").strip() or None,
+        balance=data.balance,
+        # The amount entered when the account is added is its opening balance.
+        opening_balance=data.balance,
     )
     db.add(new_acc)
     db.commit()
