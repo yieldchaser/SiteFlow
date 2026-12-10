@@ -34,3 +34,10 @@ def test_usage_form_shows_site_stock_and_warns_before_going_below_zero():
     src = _src()
     assert 'optgroup label="In stock at this site"' in src
     assert "will take its stock below zero" in src
+
+
+def test_root_html_expects_the_theme_class_added_before_react_loads():
+    layout = PAGE.parents[4] / "layout.tsx"
+    src = layout.read_text(encoding="utf-8")
+    assert 'classList.add("light-theme")' in src
+    assert "<html lang=\"en\" suppressHydrationWarning" in src, "every light-theme page load logs a hydration mismatch again"

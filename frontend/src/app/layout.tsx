@@ -48,8 +48,10 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  // The theme script below adds "light-theme" to <html> before React loads, so
+  // its class differs from the server HTML on purpose (suppressHydrationWarning).
   return (
-    <html lang="en" className={`${inter.variable} ${notoSerif.variable} ${publicSans.variable} h-full antialiased`}>
+    <html lang="en" suppressHydrationWarning className={`${inter.variable} ${notoSerif.variable} ${publicSans.variable} h-full antialiased`}>
       <head>
         <script
           dangerouslySetInnerHTML={{
