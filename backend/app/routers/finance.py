@@ -8,7 +8,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 from app import payroll_scope
 from app.database import get_db
-from app.models import Payment, PaymentSettlement, Bill, PayrollRun, PayrollLineItem, StaffEmployee, ProjectBudget, Project, CompanyTeam, User, Equipment, EquipmentDeployment, FuelLog, BankAccount, PaymentRequest, PaymentRequestPayment, CashAccount, LibraryParty, Company, ApprovalRule, LibraryCostCode, MaterialWastage
+from app.models import Payment, PaymentSettlement, Bill, PayrollRun, PayrollLineItem, StaffEmployee, ProjectBudget, Project, CompanyTeam, User, Equipment, EquipmentDeployment, FuelLog, BankAccount, PaymentRequest, PaymentRequestPayment, CashAccount, LibraryParty, Company, ApprovalRule, LibraryCostCode, MaterialWastage, DebitNote, CreditNote
 from app.auth import (
     get_current_user,
     verify_project_in_company,
@@ -981,6 +981,68 @@ def _company_party_team_ids(db, party_id: uuid.UUID):
     return team_ids
 
 
+def _library_party_nets(db, company_id: uuid.UUID, lp) -> tuple:
+    """A library party's two ledgers across the whole company.
+
+    pay_net: positive is an advance we paid them, negative is what we owe.
+    recv_net: positive is an advance they paid us, negative is what they owe.
+
+    Same rule as the site Party tab (projects._party_balance) and the
+    dashboard: bills, money that moved ahead of any bill (an advance), and
+    debit/credit notes. The company list used to count bills only, so a paid
+    labour advance read "Settled", and it booked the opening balance the
+    wrong way round: "Party will pay (To Pay)" showed as an advance paid.
+    """
+    amount = float(lp.opening_balance or 0.0)
+    # "pay": we owe them. "receive": they owe us.
+    pay_net = -amount if lp.opening_balance_type == "pay" else 0.0
+    recv_net = -amount if lp.opening_balance_type == "receive" else 0.0
+    team_ids = _company_party_team_ids(db, lp.id)
+    if not team_ids:
+        return pay_net, recv_net
+    bills = db.query(Bill).filter(
+        Bill.party_company_user_id.in_(team_ids),
+        Bill.status != "Cancelled",
+    ).all()
+    for b in bills:
+        delta = float(b.paid_amount or 0.0) - float(b.total_payable or 0.0)
+        # R2-326 + D3: single shared classifier; settlement and movement are
+        # not payables/receivables.
+        if is_revenue_invoice_type(b.invoice_type):
+            recv_net += delta
+        elif is_expense_invoice_type(b.invoice_type):
+            pay_net += delta
+    for ptype, amt in (
+        db.query(Payment.payment_type, func.coalesce(func.sum(Payment.unsettled_amount), 0))
+        .filter(
+            Payment.company_id == company_id,
+            Payment.party_company_user_id.in_(team_ids),
+            Payment.unsettled_amount > 0,
+        )
+        .group_by(Payment.payment_type)
+        .all()
+    ):
+        if ptype == "out":
+            pay_net += float(amt or 0.0)
+        elif ptype == "in":
+            recv_net += float(amt or 0.0)
+    # A debit note to a supplier cuts what we owe; an agreed credit note to a
+    # client cuts what they owe us.
+    dn_total = db.query(func.coalesce(func.sum(DebitNote.total_amount), 0)).filter(
+        DebitNote.company_id == company_id,
+        DebitNote.party_company_user_id.in_(team_ids),
+        DebitNote.approval_flag != "cancelled",
+    ).scalar()
+    cn_total = db.query(func.coalesce(func.sum(CreditNote.total_amount), 0)).filter(
+        CreditNote.company_id == company_id,
+        CreditNote.party_company_user_id.in_(team_ids),
+        CreditNote.approval_flag.notin_(("cancelled", "pending", "rejected")),
+    ).scalar()
+    pay_net += float(dn_total or 0.0)
+    recv_net += float(cn_total or 0.0)
+    return pay_net, recv_net
+
+
 def _net_balance(advance_paid: float, to_receive: float, advance_received: float, to_pay: float) -> float:
     """Net position across all parties (R2-726): advance_paid and to_receive are
     assets owed to us; advance_received and to_pay are liabilities we owe.
@@ -1017,29 +1079,7 @@ def get_company_parties(company_id: uuid.UUID, db: Session = Depends(get_db), _:
     parties = db.query(LibraryParty).filter(LibraryParty.company_id == company_id).all()
     result = []
     for lp in parties:
-        team_ids = _company_party_team_ids(db, lp.id)
-        opening_pay = float(lp.opening_balance or 0.0) if lp.opening_balance_type == "pay" else 0.0
-        opening_receive = float(lp.opening_balance or 0.0) if lp.opening_balance_type == "receive" else 0.0
-
-        # Payable side (purchase / subcon bills)
-        pay_net = opening_pay
-        recv_net = opening_receive
-        if team_ids:
-            bills = db.query(Bill).filter(
-                Bill.party_company_user_id.in_(team_ids),
-                Bill.status != "Cancelled",
-            ).all()
-            for b in bills:
-                delta = float(b.paid_amount or 0.0) - float(b.total_payable or 0.0)
-                # R2-326 + D3: single shared classifier - a bare == "sale"
-                # pushed material_sale revenue and settlement vouchers into
-                # the payable side; is_* helpers keep buckets from drifting.
-                if is_revenue_invoice_type(b.invoice_type):
-                    recv_net += delta
-                elif is_expense_invoice_type(b.invoice_type):
-                    pay_net += delta
-                # settlement and movement are not payables/receivables (D3)
-
+        pay_net, recv_net = _library_party_nets(db, company_id, lp)
         advance_paid = round(max(0.0, pay_net), 2)
         to_pay = round(max(0.0, -pay_net), 2)
         advance_received = round(max(0.0, recv_net), 2)
@@ -1103,26 +1143,7 @@ def _company_party_totals(db: Session, company_id: uuid.UUID) -> dict:
     ).all()
     to_pay = to_receive = advance_paid = advance_received = 0.0
     for lp in parties:
-        team_ids = _company_party_team_ids(db, lp.id)
-        opening_pay = float(lp.opening_balance or 0.0) if lp.opening_balance_type == "pay" else 0.0
-        opening_receive = float(lp.opening_balance or 0.0) if lp.opening_balance_type == "receive" else 0.0
-        pay_net = opening_pay
-        recv_net = opening_receive
-        if team_ids:
-            bills = db.query(Bill).filter(
-                Bill.party_company_user_id.in_(team_ids),
-                Bill.status != "Cancelled",
-            ).all()
-            for b in bills:
-                delta = float(b.paid_amount or 0.0) - float(b.total_payable or 0.0)
-                # R2-326 + D3: single shared classifier - a bare == "sale"
-                # pushed material_sale revenue and settlement vouchers into
-                # the payable side; is_* helpers keep buckets from drifting.
-                if is_revenue_invoice_type(b.invoice_type):
-                    recv_net += delta
-                elif is_expense_invoice_type(b.invoice_type):
-                    pay_net += delta
-                # settlement and movement are not payables/receivables (D3)
+        pay_net, recv_net = _library_party_nets(db, company_id, lp)
         advance_paid += max(0.0, pay_net)
         to_pay += max(0.0, -pay_net)
         advance_received += max(0.0, recv_net)

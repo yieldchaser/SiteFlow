@@ -1363,7 +1363,7 @@ export default function LibraryHubPage() {
                             tone={item.opening_balance_type === "pay" || item.opening_balance_direction === "will_pay" ? "warning" : "info"}
                             className="text-[10px]"
                           >
-                            {item.opening_balance_type === "pay" || item.opening_balance_direction === "will_pay" ? "Will Pay" : "Will Receive"}
+                            {item.opening_balance_type === "pay" || item.opening_balance_direction === "will_pay" ? "We pay" : "We receive"}
                           </Badge>
                         </td>
                         <td className="px-6 py-4 text-muted">
