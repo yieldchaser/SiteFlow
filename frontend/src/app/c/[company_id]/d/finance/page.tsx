@@ -10,6 +10,7 @@ import Icon, { type IconName } from "@/components/marketing/Icon";
 // R2-755: shared CSV guard. Quote-doubling protects the delimiter, not the
 // formula — a leading = + - @ executes when the export opens in Excel/Sheets.
 import { downloadCsv, csvMoney } from "@/lib/csv";
+import SitePicker from "@/components/SitePicker";
 import PageShell from "@/components/layout/PageShell";
 import PageHeader from "@/components/PageHeader";
 import { Skeleton } from "@/components/ui/Skeleton";
@@ -1440,7 +1441,7 @@ export default function FinancePage() {
       {/* ── Main content area ── */}
       <div className="flex-1 flex flex-col overflow-hidden">
         <PageHeader
-          title={tab === "ledger" ? "Finance" : tab === "general_ledger" ? "Project General Ledger" : tab === "party" ? "Party-wise Ledgers" : tab === "payment_requests" ? "Payment Requests Ledger" : tab === "accounts" ? "Company Cash & Bank Accounts" : tab === "cashbook" ? "Cash Book (Bank Ledger)" : tab === "pl" ? "Project P&L" : "Tally Sync Gateway"}
+          title={tab === "ledger" ? "Finance" : tab === "general_ledger" ? "Site Ledger" : tab === "party" ? "Party-wise Ledgers" : tab === "payment_requests" ? "Payment Requests" : tab === "accounts" ? "Company Cash & Bank Accounts" : tab === "cashbook" ? "Cash Book (Bank Ledger)" : tab === "pl" ? "Project P&L" : "Tally Sync Gateway"}
           subtitle="Bills, payments and money in the bank"
         >
           <div className="flex items-center gap-4 relative">
@@ -1748,32 +1749,42 @@ export default function FinancePage() {
                 {/* Summary Cards */}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div className="bg-card border border-border-custom rounded-lg p-4">
-                    <div className="text-[10px] font-bold text-muted uppercase tracking-wider">Money In</div>
+                    <div className="text-[10px] font-bold text-muted uppercase tracking-wider">Earned</div>
                     <div className="text-xl font-extrabold text-foreground mt-1 font-sans">{glMoney(totalDebit)}</div>
-                    <div className="text-[10px] text-muted mt-1">{filteredLedger.filter(e => e.debit > 0).length} client invoices and receipts</div>
+                    <div className="text-[10px] text-muted mt-1">{(() => { const n = filteredLedger.filter(e => e.debit > 0).length; return `${n} client bill${n === 1 ? "" : "s"} and receipt${n === 1 ? "" : "s"}`; })()}</div>
                   </div>
                   <div className="bg-card border border-border-custom rounded-lg p-4">
-                    <div className="text-[10px] font-bold text-muted uppercase tracking-wider">Money Out</div>
+                    <div className="text-[10px] font-bold text-muted uppercase tracking-wider">Costs</div>
                     <div className="text-xl font-extrabold text-foreground mt-1 font-sans">{glMoney(totalCredit)}</div>
-                    <div className="text-[10px] text-muted mt-1">{filteredLedger.filter(e => e.credit > 0).length} bills, salaries and payments</div>
+                    <div className="text-[10px] text-muted mt-1">{(() => { const n = filteredLedger.filter(e => e.credit > 0).length; return `${n} bill${n === 1 ? "" : "s"}, salar${n === 1 ? "y" : "ies"} and payment${n === 1 ? "" : "s"}`; })()}</div>
                   </div>
                   <div className="bg-card border border-border-custom rounded-lg p-4">
-                    <div className="text-[10px] font-bold text-muted uppercase tracking-wider">Project Balance</div>
+                    <div className="text-[10px] font-bold text-muted uppercase tracking-wider">Margin so far</div>
                     <div className={`text-xl font-extrabold mt-1 font-sans ${latestBalance >= 0 ? "text-success" : "text-danger"}`}>
                       {glMoney(latestBalance)}
                     </div>
-                    <div className="text-[10px] text-muted mt-1">{ledgerDateFilter || ledgerSearchQuery ? "Running balance at the latest row shown" : "Money in less money out, to date"}</div>
+                    <div className="text-[10px] text-muted mt-1">{ledgerDateFilter || ledgerSearchQuery ? "Running margin at the latest row shown" : "Earned less costs, to date"}</div>
                   </div>
                 </div>
+                <p className="text-[11px] text-muted">
+                  A bill counts the day it is raised, paid or not. A payment shows here only when it was not set against a bill, such as an advance.
+                  For money actually received and paid, see Accounts, Movements.
+                </p>
 
                 {/* Toolbar */}
                 <div className="flex flex-wrap items-center gap-2">
+                  <SitePicker />
                   <input
-                    type="date"
+                    type="month"
+                    aria-label="Month"
+                    title="Show one month"
                     value={ledgerDateFilter}
                     onChange={(e) => setLedgerDateFilter(e.target.value)}
                     className="py-1 px-2 border border-border-custom bg-card hover:bg-elevated rounded text-[11px] text-foreground focus:outline-none"
                   />
+                  {ledgerDateFilter && (
+                    <button onClick={() => setLedgerDateFilter("")} className="text-[11px] text-primary hover:underline cursor-pointer">All months</button>
+                  )}
                   <button
                     onClick={handleExportCsv}
                     className="py-1 px-3 border border-border-custom bg-elevated hover:bg-card rounded text-[11px] font-semibold text-foreground flex items-center gap-1 cursor-pointer"
@@ -1806,9 +1817,9 @@ export default function FinancePage() {
                         <th className="p-3 font-semibold">Ref / Voucher</th>
                         <th className="p-3 font-semibold">Party</th>
                         <th className="p-3 font-semibold">Category</th>
-                        <th className="p-3 font-semibold text-right">In (₹)</th>
-                        <th className="p-3 font-semibold text-right">Out (₹)</th>
-                        <th className="p-3 font-semibold text-right">Balance (₹)</th>
+                        <th className="p-3 font-semibold text-right">Earned (₹)</th>
+                        <th className="p-3 font-semibold text-right">Cost (₹)</th>
+                        <th className="p-3 font-semibold text-right">Running margin (₹)</th>
                         <th className="p-3 font-semibold text-center">Action</th>
                       </tr>
                     </thead>
@@ -1822,7 +1833,7 @@ export default function FinancePage() {
                       ) : filteredLedger.length === 0 ? (
                         <tr>
                           <td colSpan={9} className="p-6 text-center text-muted">
-                            No ledger entries found for this project.
+                            {!projectId ? "Pick a site to see its ledger." : ledgerDateFilter || ledgerSearchQuery ? "Nothing matches these filters." : "No bills or payments on this site yet."}
                           </td>
                         </tr>
                       ) : (

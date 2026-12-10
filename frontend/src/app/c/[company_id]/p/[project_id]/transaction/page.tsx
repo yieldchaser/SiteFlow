@@ -585,6 +585,8 @@ function NewTransactionModal({
   );
   const cfg = TAXONOMY.find((t) => t.key === typeKey)!;
   const isSalesInvoice = cfg.key === "sales_invoice";
+  // A bill we raise on the client (as against one a supplier raises on us).
+  const isClientBill = cfg.key === "sales_invoice" || cfg.key === "material_sales";
   // R2-211: settlement types are cash movements, not taxable supplies — the
   // GST field is hidden and gst_pct forced to 0 for them.
   const isSettlement = cfg.endpoint === "bill" && SETTLEMENT_TYPES.includes(cfg.key);
@@ -636,7 +638,11 @@ function NewTransactionModal({
   // R2-747: HSN/SAC is mandatory per line on a tax invoice (Rule 46, CGST
   // Rules) and the backend now rejects a revenue invoice without it, so the
   // editor has to be able to supply it rather than leaving the user blocked.
-  const [items, setItems] = useState<{ desc: string; hsn: string; costCodeId: string; unit: string; qty: string; rate: string }[]>([]);
+  // A bill starts with one empty line: an empty list made every bill a
+  // "+ Add line" click before anything could be typed.
+  const [items, setItems] = useState<{ desc: string; hsn: string; costCodeId: string; unit: string; qty: string; rate: string }[]>([
+    { desc: "", hsn: "", costCodeId: "", unit: "", qty: "", rate: "" },
+  ]);
   // Deduction rows
   const [deductions, setDeductions] = useState<{ type: string; mode: "amount" | "percent"; value: string; notes: string }[]>([]);
   const [retentionPct, setRetentionPct] = useState("");
@@ -644,6 +650,21 @@ function NewTransactionModal({
   // Payment mode (Cash / Bank / Cheque) for Payment In / Out
   const [payMode, setPayMode] = useState<"Cash" | "Bank" | "Cheque">("Cash");
   const [bankName, setBankName] = useState("");
+  // Company bank accounts: a bank or cheque payment names one so its balance
+  // moves. The free-text bank name alone never touched any balance.
+  const [bankAccounts, setBankAccounts] = useState<{ id: string; bank_name: string; account_number: string | null }[]>([]);
+  const [accountId, setAccountId] = useState("");
+  useEffect(() => {
+    if (!cfg.paymentMode || cfg.endpoint !== "payment") return;
+    fetch(getApi(`/finance/accounts/${companyId}`), { headers: authHeaders() })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((rows) => {
+        const list = Array.isArray(rows) ? rows : [];
+        setBankAccounts(list);
+        if (list.length === 1) setAccountId(String(list[0].id));
+      })
+      .catch(() => setBankAccounts([]));
+  }, [companyId, cfg.paymentMode, cfg.endpoint]);
   const [txnRef, setTxnRef] = useState("");
   const [chequeNo, setChequeNo] = useState("");
   const [payAmount, setPayAmount] = useState("");
@@ -726,6 +747,12 @@ function NewTransactionModal({
       let res: Response;
       if (cfg.endpoint === "payment") {
         const ref = (payMode === "Cheque" ? chequeNo : payMode === "Bank" ? txnRef : "") || invoiceNumber;
+        if (payMode !== "Cash" && bankAccounts.length > 0 && !accountId) {
+          setErr(`Pick the bank account the money ${cfg.direction === "in" ? "went into" : "came from"}.`);
+          setSaving(false);
+          return;
+        }
+        const acct = bankAccounts.find((a) => String(a.id) === accountId);
         res = await fetch(getApi(`/finance/payments`), {
           method: "POST",
           headers: { "Content-Type": "application/json", ...(authHeaders() || {}) },
@@ -737,7 +764,8 @@ function NewTransactionModal({
             amount: parseFloat(payAmount),
             payment_method: payMode,
             reference_number: ref.trim() || null,
-            description: [payMode !== "Cash" && bankName ? bankName : "", shipTo].filter(Boolean).join(". ") || null,
+            description: [payMode !== "Cash" && !acct && bankName ? bankName : "", shipTo].filter(Boolean).join(". ") || null,
+            account_id: payMode !== "Cash" && acct ? acct.id : null,
             payment_date: dt,
           }),
         });
@@ -781,8 +809,8 @@ function NewTransactionModal({
                 ? txnRef || null
                 : null
               : null,
-            ship_to: shipTo || null,
-            boq_document_id: boqDocId || null,
+            ship_to: isClientBill ? shipTo || null : null,
+            boq_document_id: isClientBill ? boqDocId || null : null,
             custom_fields: isSalesInvoice ? customFields.toPayload() : [],
           }),
         });
@@ -870,6 +898,26 @@ function NewTransactionModal({
               <option key={m.company_team_id} value={m.company_team_id}>{m.name}{m.role ? ` (${m.role})` : ""}</option>
             ))}
           </select>
+          {cfg.endpoint === "payment" && partyId && (() => {
+            const want = cfg.direction === "in" ? REVENUE_TYPES : EXPENSE_TYPES;
+            const open = bills.filter((b) =>
+              b.party_company_user_id === partyId && want.includes(b.invoice_type)
+              && (b.status || "").toLowerCase() !== "cancelled" && (b.approval_flag || "").toLowerCase() === "approved"
+              && Number(b.total_payable || 0) - Number(b.paid_amount || 0) > 0.005);
+            const due = open.reduce((a, b) => a + Number(b.total_payable || 0) - Number(b.paid_amount || 0), 0);
+            return (
+              <div className="mt-1 flex items-center gap-2 text-[11px] text-muted">
+                {open.length > 0 ? (
+                  <>
+                    <span>{cfg.direction === "in" ? "They still owe" : "Still to pay them"} {fmtINR(due)} on {open.length} approved bill{open.length === 1 ? "" : "s"} at this site.</span>
+                    {!payAmount && <button type="button" onClick={() => setPayAmount(String(Math.round(due * 100) / 100))} className="text-primary hover:underline cursor-pointer">Use this amount</button>}
+                  </>
+                ) : (
+                  <span>No approved bill is open for them at this site, so this is held as an advance.</span>
+                )}
+              </div>
+            );
+          })()}
           {members.length === 0 && (
             <FieldHint text="No parties on this project yet. Add suppliers, subcontractors and clients on the Party tab." href={`/c/${companyId}/p/${projectId}/party`} linkLabel="Go to Party" />
           )}
@@ -895,7 +943,7 @@ function NewTransactionModal({
           </div>
         )}
 
-        {cfg.endpoint === "bill" && (
+        {cfg.endpoint === "bill" && isClientBill && (
           <div className="col-span-2">
             <Lbl>Link to BOQ (Billed Value)</Lbl>
             <select
@@ -968,10 +1016,25 @@ function NewTransactionModal({
             )}
             {payMode !== "Cash" && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div>
-                  <Lbl>Bank Name</Lbl>
-                  <input value={bankName} onChange={(e) => setBankName(e.target.value)} className="w-full rounded-md border border-border-custom bg-background px-3 py-2 text-sm text-foreground" />
-                </div>
+                {cfg.endpoint === "payment" && bankAccounts.length > 0 ? (
+                  <div>
+                    <Lbl>{cfg.direction === "in" ? "Into bank account" : "From bank account"}</Lbl>
+                    <select aria-label="Bank account" value={accountId} onChange={(e) => setAccountId(e.target.value)} className="w-full rounded-md border border-border-custom bg-background px-3 py-2 text-sm text-foreground">
+                      <option value="">Pick the account</option>
+                      {bankAccounts.map((a) => (
+                        <option key={a.id} value={a.id}>{a.bank_name}{a.account_number ? ` (…${String(a.account_number).slice(-4)})` : ""}</option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div>
+                    <Lbl>Bank Name</Lbl>
+                    <input value={bankName} onChange={(e) => setBankName(e.target.value)} className="w-full rounded-md border border-border-custom bg-background px-3 py-2 text-sm text-foreground" />
+                    {cfg.endpoint === "payment" && (
+                      <p className="text-[11px] text-muted mt-1">Add the company bank account under Finance, Accounts so its balance moves with this payment.</p>
+                    )}
+                  </div>
+                )}
                 {payMode === "Cheque" ? (
                   <div>
                     <Lbl>Cheque No.</Lbl>
@@ -1124,7 +1187,10 @@ function NewTransactionModal({
           </div>
         )}
 
-        {/* Bill / Ship addressing / Notes / Details depending on branch (R2-763) */}
+        {/* Bill / Ship addressing / Notes / Details depending on branch (R2-763).
+            A ship-to address belongs on a bill we raise; on a supplier's
+            bill it had no meaning. */}
+        {!(cfg.endpoint === "bill" && !isClientBill) && (
         <div className="col-span-2">
           <Lbl>{addressingLabel}</Lbl>
           <input
@@ -1134,6 +1200,7 @@ function NewTransactionModal({
             className="w-full rounded-md border border-border-custom bg-background px-3 py-2 text-sm text-foreground"
           />
         </div>
+        )}
       </div>
 
       {err && <div className="mt-3 rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">{err}</div>}
