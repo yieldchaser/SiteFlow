@@ -32,7 +32,10 @@ const contentSecurityPolicy = [
   "img-src 'self' data: blob: https:",
   "font-src 'self' data:",
   "style-src 'self' 'unsafe-inline'",
-  `script-src 'self' 'unsafe-inline' ${RECAPTCHA_SCRIPT_HOSTS}`,
+  // React's development build needs eval() for its error overlay and call
+  // stacks; without it every page in `next dev` logs a console error. The
+  // production build never uses eval, so it stays blocked there.
+  `script-src 'self' 'unsafe-inline'${process.env.NODE_ENV === "development" ? " 'unsafe-eval'" : ""} ${RECAPTCHA_SCRIPT_HOSTS}`,
   `script-src-elem 'self' 'unsafe-inline' ${RECAPTCHA_SCRIPT_HOSTS}`,
   // blob: lets a PDF fetched with the login token show inline (client
   // report preview); the API host itself never needs to be framed.
