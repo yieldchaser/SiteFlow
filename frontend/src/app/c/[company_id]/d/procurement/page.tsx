@@ -104,8 +104,9 @@ interface Transaction {
   materialName: string;
   qty: number;
   unit: string;
-  type: "received" | "used" | "transferred" | "returned";
+  type: string;
   sourceRef: string;
+  reason: string;
   date: string;
 }
 
@@ -210,7 +211,8 @@ export default function ProcurementPage() {
           qty: t.qty,
           unit: t.unit || "Unit",
           type: t.type,
-          sourceRef: t.source_ref_id || "",
+          sourceRef: t.source_ref_id ? String(t.source_ref_id) : "",
+          reason: t.reason || "",
           date: t.created_at ? t.created_at.split("T")[0] : "",
         })));
       }
@@ -429,6 +431,7 @@ export default function ProcurementPage() {
   const [useMaterialName, setUseMaterialName] = useState("");
   const [useQty, setUseQty] = useState(0);
   const [useSourceRef, setUseSourceRef] = useState("");
+  const [savingUse, setSavingUse] = useState(false);
   // Save buttons: a second click while a save is running is ignored. The ref
   // answers at once, before React has repainted the disabled button.
   const savingRef = useRef<Record<string, boolean>>({});
@@ -553,6 +556,8 @@ export default function ProcurementPage() {
 
   // The rate last paid for a material on this site's orders, so a buyer does
   // not have to dig out the previous PO to know what RMC or cement cost.
+  const siteName = projects.find((p) => p.id === projectId)?.project_name || projects.find((p) => p.id === projectId)?.name || "this site";
+
   // How much of each PO line has arrived, from receipts that were not cancelled.
   const receivedByPoItem = grns.reduce<Record<string, number>>((acc, g) => {
     if (g.isCancelled) return acc;
@@ -862,6 +867,14 @@ export default function ProcurementPage() {
       alert("Select a material first.");
       return;
     }
+    const atSite = inventory.find((inv) => inv.name === useMaterialName);
+    const have = atSite ? atSite.onHand : 0;
+    if (qty > have && !window.confirm(
+      `This site shows only ${fmtQty(have)} ${atSite?.unit || ""} of ${useMaterialName}. Logging ${fmtQty(qty)} will take its stock below zero. Log it anyway?`
+    )) return;
+    if (savingRef.current.use) return;
+    savingRef.current.use = true;
+    setSavingUse(true);
     try {
       const apiHost = getApiHost();
       const res = await fetch(`${apiHost}/apis/v3/procurement/transactions`, {
@@ -882,11 +895,27 @@ export default function ProcurementPage() {
       }
       setShowUseModal(false);
       setUseSourceRef("");
+      setUseMaterialName("");
+      setUseQty(0);
       fetchProcurementData();
     } catch (e) {
       console.error("Usage log error:", e);
       alert("Failed to log usage. Check your connection.");
+    } finally {
+      savingRef.current.use = false;
+      setSavingUse(false);
     }
+  };
+
+  // Open the request form with one material already on it (from a stock row).
+  const openIndentFor = (name: string, unit: string) => {
+    setNewIndentLines([{ name, qty: 0, unit }]);
+    setShowIndentModal(true);
+  };
+  const openUsageFor = (name: string) => {
+    setUseMaterialName(name);
+    setUseQty(0);
+    setShowUseModal(true);
   };
 
   const [cancellingGrnId, setCancellingGrnId] = useState<string | null>(null);
@@ -1013,7 +1042,7 @@ export default function ProcurementPage() {
                 <div>
                   <h2 className="text-xs font-bold text-muted uppercase tracking-wider">Indent & Requisitions</h2>
                   <p className="text-[10px] text-muted mt-0.5">
-                    {indentScope === "company" ? "Requests from every site" : `Requests from ${projects.find((p) => p.id === projectId)?.project_name || projects.find((p) => p.id === projectId)?.name || "this site"}`}
+                    {indentScope === "company" ? "Requests from every site" : `Requests from ${siteName}`}
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5 bg-card border border-border-custom p-1 rounded-lg">
@@ -1298,18 +1327,21 @@ export default function ProcurementPage() {
           {/* TAB 3: INVENTORY */}
           {tab === "inventory" && (
             <div className="space-y-4">
-              <h2 className="text-xs font-bold text-muted uppercase tracking-wider">Real-time Warehouse Stock Balance</h2>
-              <div className="bg-card border border-border-custom rounded-lg overflow-hidden">
+              <div>
+                <h2 className="text-xs font-bold text-muted uppercase tracking-wider">Stock at {siteName}</h2>
+                <p className="text-[10px] text-muted mt-1">Goes up when a delivery is recorded, down when usage is logged. &quot;Kept for requests&quot; is stock set aside when a material request was approved.</p>
+              </div>
+              <div className="bg-card border border-border-custom rounded-lg overflow-x-auto">
                 <table className="w-full text-xs text-left">
                   <thead className="bg-elevated text-muted border-b border-border-custom">
                     <tr>
-                      <th className="px-5 py-3 font-semibold">Material Item</th>
-                      <th className="px-5 py-3 font-semibold">Unit</th>
-                      <th className="px-5 py-3 font-semibold">Current Stock</th>
-                      <th className="px-5 py-3 font-semibold">Reserved Stock</th>
-                      <th className="px-5 py-3 font-semibold">Available Stock</th>
-                      <th className="px-5 py-3 font-semibold">Reorder Level</th>
+                      <th className="px-5 py-3 font-semibold">Material</th>
+                      <th className="px-5 py-3 font-semibold text-right">In stock</th>
+                      <th className="px-5 py-3 font-semibold text-right">Kept for requests</th>
+                      <th className="px-5 py-3 font-semibold text-right">Free to use</th>
+                      <th className="px-5 py-3 font-semibold text-right" title="Stock at site times the rate last paid on this site's orders">Value</th>
                       <th className="px-5 py-3 font-semibold">Status</th>
+                      <th className="px-5 py-3 font-semibold text-right">Action</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1317,37 +1349,38 @@ export default function ProcurementPage() {
                       <tr>
                         <td colSpan={7} className="p-8">
                           <EmptyState
-                            title="No warehouse inventory yet"
-                            description="Receive materials against approved purchase orders via GRN to build inventory stock."
+                            title={loadedFor !== projectId ? "Loading stock..." : "No stock at this site yet"}
+                            description="Stock appears here once a delivery is recorded against a purchase order (Record GRN on the PO tab)."
                           />
                         </td>
                       </tr>
                     ) : (
-                    inventory.map((inv, idx) => {
-                      const netAvail = inv.onHand - inv.reserved;
+                    inventory.map((inv) => {
+                      const free = inv.onHand - inv.reserved;
+                      const rate = lastRateFor(inv.name)?.rate || 0;
+                      const status = inv.onHand < 0 || free < 0
+                        ? { label: "Below zero", tone: "danger", hint: "More was logged as used than was received. Check the Ledger." }
+                        : inv.onHand === 0
+                          ? { label: "Out of stock", tone: "warning", hint: "" }
+                          : free <= 0
+                            ? { label: "All kept for requests", tone: "warning", hint: "Everything at site is set aside for approved requests." }
+                            : { label: "In stock", tone: "success", hint: "" };
                       return (
-                        <tr key={idx} className="border-b border-border-custom hover:bg-elevated transition-all">
+                        <tr key={inv.name} className="border-b border-border-custom hover:bg-elevated transition-all">
                           <td className="px-5 py-3 font-bold text-foreground">{inv.name}</td>
-                          <td className="px-5 py-3 text-muted font-sans uppercase">{inv.unit}</td>
-                          <td className={`px-5 py-3 font-sans font-bold ${inv.onHand < 0 ? "text-danger font-extrabold" : "text-foreground"}`}>
-                            {fmtQty(inv.onHand)} {inv.unit}
-                          </td>
-                          <td className="px-5 py-3 text-muted font-sans">{fmtQty(inv.reserved)} {inv.unit}</td>
-                          <td className={`px-5 py-3 font-sans font-semibold ${netAvail < 0 ? "text-danger font-extrabold" : "text-foreground"}`}>
-                            {fmtQty(netAvail)} {inv.unit}
-                            {netAvail < 0 && (
-                              <span className="block text-[10px] text-danger font-normal">Negative stock (needs reconciling)</span>
-                            )}
-                          </td>
-                          <td className="px-5 py-3 text-muted font-sans">{fmtQty(inv.minAlertThreshold)} {inv.unit}</td>
+                          <td className={`px-5 py-3 text-right font-sans font-bold whitespace-nowrap ${inv.onHand < 0 ? "text-danger" : "text-foreground"}`}>{fmtQty(inv.onHand)} {inv.unit}</td>
+                          <td className="px-5 py-3 text-right text-muted font-sans whitespace-nowrap">{inv.reserved ? `${fmtQty(inv.reserved)} ${inv.unit}` : "-"}</td>
+                          <td className={`px-5 py-3 text-right font-sans font-semibold whitespace-nowrap ${free < 0 ? "text-danger" : "text-foreground"}`}>{fmtQty(free)} {inv.unit}</td>
+                          <td className="px-5 py-3 text-right text-muted font-sans whitespace-nowrap">{rate && inv.onHand > 0 ? `₹${Math.round(inv.onHand * rate).toLocaleString("en-IN")}` : "-"}</td>
                           <td className="px-5 py-3">
-                            {inv.onHand < 0 || netAvail < 0 ? (
-                              <span className="px-2 py-0.5 rounded bg-danger/10 border border-danger/20 text-danger font-bold uppercase text-[9px]">Negative stock</span>
-                            ) : inv.onHand < inv.minAlertThreshold ? (
-                              <span className="px-2 py-0.5 rounded bg-warning/10 border border-warning/20 text-warning font-bold uppercase text-[9px]">Reorder Alert</span>
-                            ) : (
-                              <span className="px-2 py-0.5 rounded bg-success/10 border border-success/20 text-success font-bold uppercase text-[9px]">Healthy</span>
-                            )}
+                            <Badge tone={status.tone as "danger" | "warning" | "success"} className="font-bold whitespace-nowrap">{status.label}</Badge>
+                            {status.hint && <span className="block text-[10px] text-muted mt-1 max-w-[14rem]">{status.hint}</span>}
+                          </td>
+                          <td className="px-5 py-3 text-right">
+                            <div className="flex gap-1.5 justify-end flex-wrap">
+                              <button onClick={() => openUsageFor(inv.name)} disabled={inv.onHand <= 0} className="px-2.5 py-1 border border-border-custom rounded font-bold text-foreground hover:bg-elevated disabled:opacity-40 whitespace-nowrap cursor-pointer">Log usage</button>
+                              <button onClick={() => openIndentFor(inv.name, inv.unit)} className="px-2.5 py-1 bg-primary/10 text-primary border border-primary/20 rounded font-bold hover:bg-primary/20 whitespace-nowrap cursor-pointer">Request more</button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -1362,16 +1395,19 @@ export default function ProcurementPage() {
           {/* TAB 4: LEDGER */}
           {tab === "ledger" && (
             <div className="space-y-4">
-              <h2 className="text-xs font-bold text-muted uppercase tracking-wider">Inventory Transactions</h2>
-              <div className="bg-card border border-border-custom rounded-lg overflow-hidden">
+              <div>
+                <h2 className="text-xs font-bold text-muted uppercase tracking-wider">Stock movements at {siteName}</h2>
+                <p className="text-[10px] text-muted mt-1">Every delivery, usage, transfer and correction, newest first.</p>
+              </div>
+              <div className="bg-card border border-border-custom rounded-lg overflow-x-auto">
                 <table className="w-full text-xs text-left">
                   <thead className="bg-elevated text-muted border-b border-border-custom">
                     <tr>
-                      <th className="px-5 py-3 font-semibold">Material</th>
-                      <th className="px-5 py-3 font-semibold">Transaction Qty</th>
-                      <th className="px-5 py-3 font-semibold">Type</th>
-                      <th className="px-5 py-3 font-semibold">Reference</th>
                       <th className="px-5 py-3 font-semibold">Date</th>
+                      <th className="px-5 py-3 font-semibold">Material</th>
+                      <th className="px-5 py-3 font-semibold">What happened</th>
+                      <th className="px-5 py-3 font-semibold text-right">Quantity</th>
+                      <th className="px-5 py-3 font-semibold">Details</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1379,23 +1415,37 @@ export default function ProcurementPage() {
                       <tr>
                         <td colSpan={5} className="p-8">
                           <EmptyState
-                            title="No material transactions yet"
-                            description="All material receipts, issues to site, and warehouse transfers will be recorded here."
+                            title={loadedFor !== projectId ? "Loading movements..." : "No stock movements yet"}
+                            description="Deliveries, usage and transfers at this site will be listed here."
                           />
                         </td>
                       </tr>
                     ) : (
-                    transactions.map((txn, idx) => (
-                      <tr key={idx} className="border-b border-border-custom hover:bg-elevated transition-all">
-                        <td className="px-5 py-3 font-bold text-foreground">{txn.materialName}</td>
-                        <td className={`px-5 py-3 font-sans font-bold ${txn.type === "used" ? "text-warning" : "text-success"}`}>
-                          {txn.type === "used" ? "-" : "+"}{fmtQty(txn.qty)} {txn.unit}
-                        </td>
-                        <td className="px-5 py-3 capitalize">{txn.type}</td>
-                        <td className="px-5 py-3 text-muted font-sans">{txn.sourceRef}</td>
-                        <td className="px-5 py-3 text-muted">{txn.date}</td>
-                      </tr>
-                    ))
+                    transactions.map((txn) => {
+                      // Movements that take stock out of this site show as minus.
+                      const out = ["used", "transferred", "grn_cancellation"].includes(txn.type) || (txn.type === "adjustment" && txn.qty < 0);
+                      const label: Record<string, string> = {
+                        received: txn.reason.startsWith("Transferred from ") ? "Transfer in" : "Delivered",
+                        returned: "Returned to store",
+                        used: "Used",
+                        transferred: "Sent to another site",
+                        grn_cancellation: "Delivery cancelled",
+                        adjustment: "Stock correction",
+                      };
+                      const grn = txn.sourceRef ? grns.find((g) => g.id === txn.sourceRef) : undefined;
+                      const details = [grn ? `${grn.grnNumber}${grn.poNumber ? ` (${grn.poNumber})` : ""}${grn.challanNumber ? `, challan ${grn.challanNumber}` : ""}` : "", txn.reason].filter(Boolean).join(" · ");
+                      return (
+                        <tr key={txn.id} className="border-b border-border-custom hover:bg-elevated transition-all">
+                          <td className="px-5 py-3 text-muted whitespace-nowrap">{formatDate(txn.date)}</td>
+                          <td className="px-5 py-3 font-bold text-foreground">{txn.materialName}</td>
+                          <td className="px-5 py-3">{label[txn.type] || formatLabel(txn.type)}</td>
+                          <td className={`px-5 py-3 text-right font-sans font-bold whitespace-nowrap ${out ? "text-warning" : "text-success"}`}>
+                            {out ? "-" : "+"}{fmtQty(Math.abs(txn.qty))} {txn.unit === "Unit" ? (inventory.find((i) => i.name === txn.materialName)?.unit || "") : txn.unit}
+                          </td>
+                          <td className="px-5 py-3 text-muted">{details || "-"}</td>
+                        </tr>
+                      );
+                    })
                     )}
                   </tbody>
                 </table>
@@ -1745,46 +1795,69 @@ export default function ProcurementPage() {
       )}
 
       {/* Log Material Usage Drawer */}
-      {showUseModal && (
+      {showUseModal && (() => {
+        const atSite = inventory.find((inv) => inv.name === useMaterialName);
+        const others = materials.filter((m) => !inventory.some((inv) => inv.name === m.name));
+        return (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="max-h-[calc(100dvh-2rem)] overflow-y-auto bg-background border border-border-custom rounded-lg w-full max-w-md shadow-2xl p-6 space-y-4 text-xs">
             <div className="flex justify-between items-center border-b border-border-custom pb-2">
-              <h3 className="text-xs font-extrabold text-foreground">Log Site Material Usage</h3>
+              <div>
+                <h3 className="text-xs font-extrabold text-foreground">Log material used</h3>
+                <p className="text-[10px] text-muted mt-0.5">At {siteName}. Takes it out of this site&apos;s stock.</p>
+              </div>
               <button onClick={() => setShowUseModal(false)} className="text-muted hover:text-foreground cursor-pointer"><Icon name="close" className="w-5 h-5" /></button>
             </div>
 
             <div className="space-y-3">
               <div className="space-y-1">
-                <label className="text-muted">Select Material Item</label>
+                <label className="text-muted">Material</label>
                 <select value={useMaterialName} onChange={(e) => setUseMaterialName(e.target.value)} className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground">
                   <option value="">Select Material</option>
-                  {materials.map((m) => (
-                    <option key={m.id} value={m.name}>{m.name}</option>
-                  ))}
+                  {inventory.length > 0 && (
+                    <optgroup label="In stock at this site">
+                      {inventory.map((inv) => (
+                        <option key={inv.name} value={inv.name}>{inv.name} ({fmtQty(inv.onHand)} {inv.unit})</option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {others.length > 0 && (
+                    <optgroup label="Not in stock here">
+                      {others.map((m) => (
+                        <option key={m.id} value={m.name}>{m.name}</option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
-                {materials.length === 0 && (
+                {materials.length === 0 && inventory.length === 0 && (
                   <FieldHint text="No materials yet. Add one in Library." href={`/c/${companyId}/d/library`} linkLabel="Go to Library" />
                 )}
               </div>
 
               <div className="space-y-1">
-                <label className="text-muted">Usage Quantity</label>
+                <label className="text-muted">Quantity used{atSite ? ` (${atSite.unit})` : ""}</label>
                 <input type="number" value={useQty || ""} min="0" onChange={(e) => setUseQty(parseFloat(e.target.value) || 0)} className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground" />
+                {useMaterialName && (
+                  <p className={`text-[10px] ${useQty > (atSite?.onHand || 0) ? "text-danger font-semibold" : "text-muted"}`}>
+                    {atSite ? `${fmtQty(atSite.onHand)} ${atSite.unit} at site` : "None of this at site"}{useQty > 0 && atSite ? `, ${fmtQty(atSite.onHand - useQty)} left after this` : ""}
+                  </p>
+                )}
               </div>
 
               <div className="space-y-1">
-                <label className="text-muted">Consumption Reference (Location / Lorry No.)</label>
-                <input type="text" value={useSourceRef} onChange={(e) => setUseSourceRef(e.target.value)} className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground" />
+                <label className="text-muted">Used for (optional)</label>
+                <input type="text" maxLength={255} value={useSourceRef} onChange={(e) => setUseSourceRef(e.target.value)} placeholder="e.g. Pile P-14 pour" className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground" />
               </div>
             </div>
 
             <div className="flex gap-2 justify-end border-t border-border-custom pt-4">
               <button onClick={() => setShowUseModal(false)} className="px-4 py-2 bg-elevated text-muted hover:text-foreground rounded-md">Cancel</button>
-              <button onClick={handleRecordUsage} className="px-5 py-2.5 bg-primary text-white font-bold rounded-md">Record Usage</button>
+              <button onClick={handleRecordUsage} disabled={savingUse} className="px-5 py-2.5 bg-primary text-white font-bold rounded-md disabled:opacity-50">{savingUse ? "Saving..." : "Log usage"}</button>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* PO Creation modal */}
       {showPOModal && (
