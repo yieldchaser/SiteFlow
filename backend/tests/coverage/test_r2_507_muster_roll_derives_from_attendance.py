@@ -73,17 +73,28 @@ def test_r2_507_muster_roll_derives_day_figures_from_attendance(client, db, make
     ))
     db.commit()
 
-    # Fully hand-off: no figures at all.
-    r = _post(client, hdr, comp.id, project.id, "Mason", _DAY1)
+    # Fully hand-off, whole site: no figures at all.
+    r = _post(client, hdr, comp.id, project.id, "All site labour", _DAY1)
     assert r.status_code == 201, r.text
     row = r.json()
     assert row["workers_present"] == 6, row      # 1 non-absent punch + 5 crew workers
     assert row["workers_absent"] == 1, row       # the Absent punch
-    assert float(row["hours_worked"]) == 8.0, row
+    # 8 punched + 5 crew workers x 8 h + the crew's 2 overtime hours. Crews
+    # used to add no hours, so 6 people read as 8 man-hours.
+    assert float(row["hours_worked"]) == 50.0, row
     assert float(row["overtime_hours"]) == 3.0, row  # 1 from punches + 2 from the crew
 
+    # One trade: only that trade counts. Staff with no matching designation
+    # are not masons.
+    rm = _post(client, hdr, comp.id, project.id, "Mason", _DAY1)
+    assert rm.status_code == 201, rm.text
+    rowm = rm.json()
+    assert rowm["workers_present"] == 5 and rowm["workers_absent"] == 0, rowm
+    assert float(rowm["hours_worked"]) == 42.0, rowm
+    assert float(rowm["overtime_hours"]) == 2.0, rowm
+
     # Partial omission mixes supplied and derived values.
-    e3 = models.StaffEmployee(id=uuid.uuid4(), company_id=comp.id, project_id=project.id, name="Emp Three")
+    e3 = models.StaffEmployee(id=uuid.uuid4(), company_id=comp.id, project_id=project.id, name="Emp Three", designation="Helper")
     db.add(e3)
     db.flush()
     db.add(models.AttendanceLog(

@@ -48,6 +48,13 @@ def test_r2_415_bocw_return_derives_figures_and_validates(client, db, make_tenan
             attendance_date=datetime(2026, 8, 3, 9, 0, 0),
             status="Present", hours_worked=8.0, overtime_hours=0.0,
         ))
+    # The contractor's gang: 6 one day, 4 the next. Their headcount is 6.
+    for d, n in ((4, 6), (5, 4)):
+        db.add(models.SubcontractorAttendance(
+            id=uuid.uuid4(), project_id=project.id, subcontractor_id=team.id,
+            attendance_date=datetime(2026, 8, d, 9, 0, 0),
+            labor_role="Rig helper", worker_count=n,
+        ))
     db.add(models.PayrollRun(
         id=uuid.uuid4(), company_id=comp.id, project_id=project.id,
         payroll_month="2026-08", status="completed",
@@ -66,6 +73,13 @@ def test_r2_415_bocw_return_derives_figures_and_validates(client, db, make_tenan
             invoice_date=datetime(2026, 8, 20), invoice_type="subcon",
             status="Partially Paid", subtotal=2000000, total_payable=2360000,
         ),
+        # Another month's bill is not this month's cost.
+        models.Bill(
+            id=uuid.uuid4(), company_id=comp.id, project_id=project.id,
+            party_company_user_id=team.id, invoice_number=f"INV-{_SUFFIX}-4",
+            invoice_date=datetime(2026, 7, 20), invoice_type="purchase",
+            status="Unpaid", subtotal=7000000, total_payable=7000000,
+        ),
         # Cancelled money never enters the cost of construction.
         models.Bill(
             id=uuid.uuid4(), company_id=comp.id, project_id=project.id,
@@ -76,8 +90,16 @@ def test_r2_415_bocw_return_derives_figures_and_validates(client, db, make_tenan
     ])
     db.commit()
 
-    # Hand-off filing: no figures, contractor named only by id. The free-text
-    # "Ghost Contractor" must NOT win over the resolved directory name.
+    # The company's own return, no figures: everyone on site.
+    r0 = _post(client, hdr, comp.id, project.id, contractor_name="Our company", month_year="2026-08")
+    assert r0.status_code == 201, r0.text
+    row0 = r0.json()
+    assert row0["workers_count"] == 8, row0                      # 2 punched + a gang of 6
+    assert float(row0["wages_paid"]) == 100000.0, row0           # payroll run net
+    assert float(row0["contribution_amount"]) == 50000.0, row0   # 1% of August's 50,00,000
+
+    # A contractor's return, named only by id: their crew and their bills.
+    # The free-text "Ghost Contractor" must NOT win over the directory name.
     r = _post(
         client, hdr, comp.id, project.id,
         contractor_id=str(team.id), contractor_name="Ghost Contractor",
@@ -85,9 +107,9 @@ def test_r2_415_bocw_return_derives_figures_and_validates(client, db, make_tenan
     )
     assert r.status_code == 201, r.text
     row = r.json()
-    assert row["workers_count"] == 2, row                       # both punched employees
-    assert float(row["wages_paid"]) == 100000.0, row            # payroll run net
-    assert float(row["contribution_amount"]) == 50000.0, row    # 1% of 50,00,000 live bills
+    assert row["workers_count"] == 6, row                       # their gang, not our staff
+    assert float(row["wages_paid"]) == 2000000.0, row           # their labour bill, not our payroll
+    assert float(row["contribution_amount"]) == 50000.0, row    # 1% of their August bills
     assert row["contractor_name"] == "Raja Constructions", row  # resolved from contractor_id
 
     # A malformed period can no longer enter a statutory return.

@@ -109,17 +109,39 @@ class MusterRollCreate(BaseModel):
 
 # --- BOCW Records ---
 
-def _derive_month_workers(db: Session, project_id: UUID, month: str) -> int:
-    """R2-415: distinct workers on the project in a YYYY-MM month - employees
-    with a punch plus subcontractor crews counted once per role."""
-    logs = db.query(AttendanceLog).filter(AttendanceLog.project_id == project_id).all()
-    employees = {a.employee_id for a in logs if a.attendance_date.strftime("%Y-%m") == month}
-    crews = {
-        (s.subcontractor_id, (s.labor_role or "").strip().lower())
-        for s in db.query(SubcontractorAttendance).filter(SubcontractorAttendance.project_id == project_id).all()
-        if s.attendance_date.strftime("%Y-%m") == month
-    }
-    return len(employees) + len(crews)
+def _derive_month_workers(db: Session, project_id: UUID, month: str, contractor_id: Optional[UUID] = None) -> int:
+    """R2-415: workers on the project in a YYYY-MM month - employees with a
+    punch, plus each crew at its largest headcount that month. A crew row is
+    a headcount: a gang of 6 rig helpers is 6 workers, not 1.
+
+    With a contractor, only that contractor's crews count: their return
+    covers their own workers, not the company's staff."""
+    employees = set()
+    if contractor_id is None:
+        logs = db.query(AttendanceLog).filter(AttendanceLog.project_id == project_id).all()
+        employees = {a.employee_id for a in logs if a.attendance_date.strftime("%Y-%m") == month}
+    crews: dict = {}
+    for s in db.query(SubcontractorAttendance).filter(SubcontractorAttendance.project_id == project_id).all():
+        if s.attendance_date.strftime("%Y-%m") != month:
+            continue
+        if contractor_id is not None and s.subcontractor_id != contractor_id:
+            continue
+        key = (s.subcontractor_id, (s.labor_role or "").strip().lower())
+        crews[key] = max(crews.get(key, 0), int(s.worker_count or 0))
+    return len(employees) + sum(crews.values())
+
+
+def _month_bills(db: Session, project_id: UUID, month: str, contractor_id: Optional[UUID] = None):
+    """The site's money-out bills dated in a YYYY-MM month (cancelled ones
+    excluded); with a contractor, only that contractor's bills."""
+    q = db.query(Bill).filter(
+        Bill.project_id == project_id,
+        Bill.invoice_type.in_(["purchase", "subcon"]),
+        Bill.status != "Cancelled",
+    )
+    if contractor_id is not None:
+        q = q.filter(Bill.party_company_user_id == contractor_id)
+    return [b for b in q.all() if b.invoice_date and b.invoice_date.strftime("%Y-%m") == month]
 
 
 @router.get("/bocw/{project_id}", response_model=List[BOCWResponse])
@@ -188,8 +210,14 @@ def create_bocw(req: BOCWCreate, db: Session = Depends(get_db), current_user: Us
         contractor_name = (req.contractor_name or "").strip() or "Unknown"
     workers_count = req.workers_count
     if workers_count is None:
-        workers_count = _derive_month_workers(db, req.project_id, req.month_year)
+        workers_count = _derive_month_workers(db, req.project_id, req.month_year, req.contractor_id)
     wages_paid = req.wages_paid
+    if wages_paid is None and req.contractor_id:
+        # A contractor's labour is paid through their bills, not our payroll.
+        wages_paid = float(sum(
+            float(b.subtotal or 0) for b in _month_bills(db, req.project_id, req.month_year, req.contractor_id)
+            if b.invoice_type == "subcon"
+        ))
     if wages_paid is None:
         runs = db.query(PayrollRun).filter(
             PayrollRun.project_id == req.project_id,
@@ -215,12 +243,10 @@ def create_bocw(req: BOCWCreate, db: Session = Depends(get_db), current_user: Us
     contribution_amount = req.contribution_amount
     if contribution_amount is None:
         # BOCW Cess Act: 1% of the cost of construction - the bill ledger
-        # holds that cost (money-out bills, cancelled ones excluded).
-        bills = db.query(Bill).filter(
-            Bill.project_id == req.project_id,
-            Bill.invoice_type.in_(["purchase", "subcon"]),
-            Bill.status != "Cancelled",
-        ).all()
+        # holds that cost (money-out bills, cancelled ones excluded). Only
+        # that month's bills: counting every bill ever made charged the
+        # whole site's cost again in every monthly return.
+        bills = _month_bills(db, req.project_id, req.month_year, req.contractor_id)
         cost_of_construction = float(sum(float(b.subtotal or 0) for b in bills))
         contribution_amount = round(cost_of_construction * 0.01, 2)
     if wages_paid > 0 and workers_count <= 0:
@@ -256,24 +282,51 @@ def create_bocw(req: BOCWCreate, db: Session = Depends(get_db), current_user: Us
 
 # --- Muster Roll ---
 
-def _derive_day_figures(db: Session, project_id: UUID, day):
+# A muster line for the whole site rather than one trade.
+ALL_LABOUR_ROLES = {"", "all", "all site labour", "all labour", "everyone"}
+# A crew's day, in hours, when the crew drawer records headcount and shift only.
+CREW_DAY_HOURS = 8.0
+
+
+def _derive_day_figures(db: Session, project_id: UUID, day, role: str = "", contractor_id: Optional[UUID] = None):
     """R2-507: compute (present, absent, hours, overtime) for one project-day
     from the sources the product already holds - employee punches
     (AttendanceLog) and subcontractor crew counts (SubcontractorAttendance).
-    Returns None when the day has no source rows at all."""
+    Returns None when the day has no source rows at all.
+
+    A muster line is for one trade (or the whole site) and optionally one
+    contractor: only the matching people count. Crews count their shift
+    hours (8 per full shift), so a crew with overtime no longer reads as
+    overtime with no hours worked."""
+    role_key = (role or "").strip().lower()
+    whole_site = role_key in ALL_LABOUR_ROLES
     logs = [
         a for a in db.query(AttendanceLog).filter(AttendanceLog.project_id == project_id).all()
         if a.attendance_date.date() == day
     ]
+    if contractor_id is not None:
+        logs = []  # a contractor's muster is their crew, not company staff
+    elif not whole_site and logs:
+        desig = {
+            e.id: (e.designation or "").strip().lower()
+            for e in db.query(StaffEmployee).filter(StaffEmployee.id.in_([a.employee_id for a in logs])).all()
+        }
+        logs = [a for a in logs if desig.get(a.employee_id) == role_key]
     crews = [
         s for s in db.query(SubcontractorAttendance).filter(SubcontractorAttendance.project_id == project_id).all()
         if s.attendance_date.date() == day
+        and (contractor_id is None or s.subcontractor_id == contractor_id)
+        and (whole_site or (s.labor_role or "").strip().lower() == role_key)
     ]
     if not logs and not crews:
         return None
     present = sum(1 for a in logs if (a.status or "") != "Absent")
     absent = sum(1 for a in logs if (a.status or "") == "Absent")
-    hours = round(float(sum(float(a.hours_worked or 0) for a in logs)), 2)
+    crew_hours = sum(
+        int(s.worker_count or 0) * CREW_DAY_HOURS * float(s.shift_multiplier or 1)
+        for s in crews
+    )
+    hours = round(float(sum(float(a.hours_worked or 0) for a in logs)) + crew_hours, 2)
     overtime = round(
         float(sum(float(a.overtime_hours or 0) for a in logs))
         + float(sum(float(s.overtime_hours or 0) for s in crews)),
@@ -281,6 +334,8 @@ def _derive_day_figures(db: Session, project_id: UUID, day):
     )
     # A crew row is that many workers on site, not one person.
     present += int(sum(int(s.worker_count or 0) for s in crews))
+    # Overtime is on top of the day: the hours column is the total worked.
+    hours = round(hours + float(sum(float(s.overtime_hours or 0) for s in crews)), 2)
     return present, absent, hours, overtime
 
 
@@ -317,11 +372,11 @@ def create_muster_roll(req: MusterRollCreate, response: Response, db: Session = 
     hours_worked = req.hours_worked
     overtime_hours = req.overtime_hours
     if any(v is None for v in (workers_present, workers_absent, hours_worked, overtime_hours)):
-        derived = _derive_day_figures(db, req.project_id, date_only)
+        derived = _derive_day_figures(db, req.project_id, date_only, req.labor_role, req.contractor_id)
         if derived is None:
             raise HTTPException(
                 status_code=422,
-                detail="no attendance data for this day to derive the muster roll from; supply the figures explicitly",
+                detail="Nothing was recorded for this day and trade to fill the muster from. Enter the numbers yourself.",
             )
         d_present, d_absent, d_hours, d_overtime = derived
         if workers_present is None:
