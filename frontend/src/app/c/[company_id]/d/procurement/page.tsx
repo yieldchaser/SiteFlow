@@ -34,6 +34,8 @@ interface Indent {
   projectId?: string;
   requestedBy: string;
   date: string;
+  requiredBy?: string;
+  notes?: string;
 }
 
 interface POItem {
@@ -165,6 +167,8 @@ export default function ProcurementPage() {
           status: ind.status,
           requestedBy: teamMembers.find((t) => t.id === String(ind.requested_by))?.name || "Not recorded",
           date: ind.created_at ? ind.created_at.split("T")[0] : "",
+          requiredBy: ind.required_by || "",
+          notes: ind.notes || "",
         }));
         setIndents(mapped);
       }
@@ -260,6 +264,8 @@ export default function ProcurementPage() {
           status: ind.status,
           requestedBy: ind.requested_by ? (teamById[String(ind.requested_by)] || "Former member") : "Not recorded",
           date: ind.created_at ? ind.created_at.split("T")[0] : "",
+          requiredBy: ind.required_by || "",
+          notes: ind.notes || "",
         }));
         setIndents(mapped);
       }
@@ -372,9 +378,13 @@ export default function ProcurementPage() {
 
   // New Indent form state
   const [newIndentNum, setNewIndentNum] = useState("");
-  const [newIndentMaterial, setNewIndentMaterial] = useState("");
-  const [newIndentQty, setNewIndentQty] = useState(0);
-  const [newIndentUnit, setNewIndentUnit] = useState("");
+  // One request can ask for several materials (cement, steel and binding
+  // wire for the same pours); it used to carry only one.
+  const [newIndentLines, setNewIndentLines] = useState<{ name: string; qty: number; unit: string }[]>([{ name: "", qty: 0, unit: "" }]);
+  const [newIndentRequiredBy, setNewIndentRequiredBy] = useState("");
+  const [newIndentNotes, setNewIndentNotes] = useState("");
+  const updateIndentLine = (i: number, patch: Partial<{ name: string; qty: number; unit: string }>) =>
+    setNewIndentLines((lines) => lines.map((l, k) => (k === i ? { ...l, ...patch } : l)));
   const [newIndentRequestedBy, setNewIndentRequestedBy] = useState("");
 
   // New PO form state (Multi-item support with tax and expected delivery date)
@@ -420,12 +430,14 @@ export default function ProcurementPage() {
   // Add Material Indent Submission
   const handleCreateIndent = async () => {
     if (savingRef.current.indent) return;
-    if (!newIndentMaterial) {
-      alert("Pick the material that is needed.");
+    const lines = newIndentLines.filter((l) => l.name || l.qty > 0);
+    if (lines.length === 0 || lines.some((l) => !l.name)) {
+      alert("Pick the material on every line, or remove the empty line.");
       return;
     }
-    if (!(newIndentQty > 0)) {
-      alert("Enter the quantity needed.");
+    const noQty = lines.find((l) => !(l.qty > 0));
+    if (noQty) {
+      alert(`Enter the quantity needed for ${noQty.name}.`);
       return;
     }
     savingRef.current.indent = true;
@@ -440,7 +452,9 @@ export default function ProcurementPage() {
           project_id: projectId,
           indent_number: newIndentNum.trim(),
           requested_by: newIndentRequestedBy || null,
-          items: [{ material_name: newIndentMaterial, quantity: newIndentQty, unit: newIndentUnit }],
+          items: lines.map((l) => ({ material_name: l.name, quantity: l.qty, unit: l.unit })),
+          required_by: newIndentRequiredBy || null,
+          notes: newIndentNotes.trim() || null,
         }),
       });
       if (!res.ok) {
@@ -451,6 +465,9 @@ export default function ProcurementPage() {
       setShowIndentModal(false);
       setNewIndentNum("");
       setNewIndentRequestedBy("");
+      setNewIndentLines([{ name: "", qty: 0, unit: "" }]);
+      setNewIndentRequiredBy("");
+      setNewIndentNotes("");
       // Show what the server saved, not a guess.
       await fetchProcurementData();
     } catch (err) {
@@ -1040,6 +1057,16 @@ export default function ProcurementPage() {
                       })}
                     </div>
 
+                    {(ind.requiredBy || ind.notes) && (
+                      <div className="text-[11px] space-y-0.5">
+                        {ind.requiredBy && (() => {
+                          const late = ind.status === "pending" || ind.status === "approved" ? ind.requiredBy < new Date().toISOString().slice(0, 10) : false;
+                          return <div className={late ? "text-danger font-bold" : "text-foreground font-semibold"}>Needed by {formatDate(ind.requiredBy)}{late ? " (date passed)" : ""}</div>;
+                        })()}
+                        {ind.notes && <div className="text-muted">For: {ind.notes}</div>}
+                      </div>
+                    )}
+
                     <div className="flex justify-between items-center pt-2 border-t border-border-custom text-[11px] text-muted">
                       <span>{ind.requestedBy === "Not recorded" ? "Raised" : `By ${ind.requestedBy}`} on {formatDate(ind.date)}</span>
                       {ind.status === "pending" && (
@@ -1491,25 +1518,41 @@ export default function ProcurementPage() {
                 </select>
               </div>
               
-              <div className="space-y-1">
-                <label className="text-muted">Material Item</label>
-                <select
-                  value={newIndentMaterial}
-                  onChange={(e) => {
-                    setNewIndentMaterial(e.target.value);
-                    // Take the UOM from the library instead of leaving the
-                    // hardcoded "bags", which produced indents and POs reading
-                    // "500 bags" for a material measured in MT.
-                    const picked = materials.find((m) => m.name === e.target.value);
-                    if (picked?.unit) setNewIndentUnit(picked.unit);
-                  }}
-                  className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground"
-                >
-                  <option value="">Select Material</option>
-                  {materials.map((m) => (
-                    <option key={m.id} value={m.name}>{m.name}</option>
-                  ))}
-                </select>
+              <div className="space-y-2">
+                <label className="text-muted">Materials needed</label>
+                {newIndentLines.map((line, i) => (
+                  <div key={i} className="grid grid-cols-[1fr_5rem_4.5rem_auto] gap-2 items-center">
+                    <select
+                      aria-label={`Material ${i + 1}`}
+                      value={line.name}
+                      onChange={(e) => {
+                        // Take the unit from the library (cum for RMC, MT for
+                        // steel) instead of a hardcoded one.
+                        const picked = materials.find((m) => m.name === e.target.value);
+                        updateIndentLine(i, { name: e.target.value, ...(picked?.unit ? { unit: picked.unit } : {}) });
+                      }}
+                      className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground"
+                    >
+                      <option value="">Select Material</option>
+                      {materials.map((m) => (
+                        <option key={m.id} value={m.name}>{m.name}</option>
+                      ))}
+                    </select>
+                    <input type="number" aria-label={`Quantity ${i + 1}`} placeholder="Qty" value={line.qty || ""} min="0" onChange={(e) => updateIndentLine(i, { qty: parseFloat(e.target.value) || 0 })} className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground" />
+                    <UnitInput type="text" aria-label={`Unit ${i + 1}`} placeholder="Unit" autoComplete="off" value={line.unit} onChange={(e) => updateIndentLine(i, { unit: e.target.value })} className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground" />
+                    <button
+                      type="button"
+                      onClick={() => setNewIndentLines((ls) => (ls.length > 1 ? ls.filter((_, k) => k !== i) : [{ name: "", qty: 0, unit: "" }]))}
+                      className="text-muted hover:text-danger cursor-pointer"
+                      aria-label={`Remove line ${i + 1}`}
+                    >
+                      <Icon name="close" className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+                <button type="button" onClick={() => setNewIndentLines((ls) => [...ls, { name: "", qty: 0, unit: "" }])} className="text-primary font-bold hover:underline cursor-pointer">
+                  + Add another material
+                </button>
                 {materials.length === 0 && (
                   <FieldHint text="No materials yet. Add one in Library." href={`/c/${companyId}/d/library`} linkLabel="Go to Library" />
                 )}
@@ -1517,12 +1560,12 @@ export default function ProcurementPage() {
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="text-muted">Required Quantity</label>
-                  <input type="number" value={newIndentQty || ""} min="0" onChange={(e) => setNewIndentQty(parseFloat(e.target.value) || 0)} className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground" />
+                  <label className="text-muted">Needed at site by</label>
+                  <input type="date" value={newIndentRequiredBy} onChange={(e) => setNewIndentRequiredBy(e.target.value)} className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground" />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-muted">Unit</label>
-                  <UnitInput type="text" autoComplete="off" value={newIndentUnit} onChange={(e) => setNewIndentUnit(e.target.value)} className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground" />
+                  <label className="text-muted">For (optional)</label>
+                  <input type="text" maxLength={1000} value={newIndentNotes} onChange={(e) => setNewIndentNotes(e.target.value)} placeholder="e.g. Pile P-14 to P-20 pour" className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground" />
                 </div>
               </div>
 

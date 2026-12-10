@@ -460,6 +460,10 @@ class MaterialIndent(Base):
     approved_at = Column(DateTime(timezone=True), nullable=True)
     indent_number = Column(String(100), nullable=False)
     status = Column(String(50), default="pending", nullable=False) # pending, approved, ordered, rejected
+    # When the site needs it and what for (e.g. a pile pour). Migration
+    # 20261210_000002_indent_needed_by_and_note.sql.
+    required_by = Column(Date, nullable=True)
+    notes = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
 
 class MaterialIndentItem(Base):

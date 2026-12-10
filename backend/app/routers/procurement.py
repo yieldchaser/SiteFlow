@@ -1,7 +1,7 @@
 import logging
 import re
 from uuid import UUID
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
@@ -54,7 +54,10 @@ class IndentCreateRequest(BaseModel):
     # vendor or referenced on a PO. GRNs, NCRs and RA bills all self-number;
     # indents were the one document that did not.
     indent_number: Optional[str] = None
-    items: List[IndentItemSchema]
+    items: List[IndentItemSchema] = Field(..., min_length=1)
+    # When the site needs it, and what it is for (a pile pour, a section).
+    required_by: Optional[date] = None
+    notes: Optional[str] = Field(None, max_length=1000)
 
 class IndentResponse(BaseModel):
     id: UUID
@@ -67,6 +70,8 @@ class IndentResponse(BaseModel):
     status: str
     created_at: datetime
     items: List[IndentItemSchema] = []
+    required_by: Optional[date] = None
+    notes: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -376,6 +381,8 @@ def get_indents(
                 approved_by=ind.approved_by,
                 approved_at=ind.approved_at,
                 indent_number=ind.indent_number,
+                required_by=ind.required_by,
+                notes=ind.notes,
                 status=ind.status,
                 created_at=ind.created_at,
                 items=item_schemas
@@ -417,6 +424,8 @@ def get_company_indents(
                 approved_by=ind.approved_by,
                 approved_at=ind.approved_at,
                 indent_number=ind.indent_number,
+                required_by=ind.required_by,
+                notes=ind.notes,
                 status=ind.status,
                 created_at=ind.created_at,
                 items=item_schemas
@@ -517,6 +526,8 @@ def create_indent(req: IndentCreateRequest, db: Session = Depends(get_db), curre
         requested_by=req.requested_by or membership.id,
         indent_number=indent_number,
         status="pending",
+        required_by=req.required_by,
+        notes=(req.notes or "").strip() or None,
         created_at=now,
     )
     db.add(indent)
@@ -545,6 +556,8 @@ def create_indent(req: IndentCreateRequest, db: Session = Depends(get_db), curre
         approved_by=indent.approved_by,
         approved_at=indent.approved_at,
         indent_number=indent.indent_number,
+        required_by=indent.required_by,
+        notes=indent.notes,
         status=indent.status,
         created_at=indent.created_at,
         items=item_schemas
@@ -598,6 +611,8 @@ def approve_indent(indent_id: UUID, db: Session = Depends(get_db), current_user:
         approved_by=indent.approved_by,
         approved_at=indent.approved_at,
         indent_number=indent.indent_number,
+        required_by=indent.required_by,
+        notes=indent.notes,
         status=indent.status,
         created_at=indent.created_at,
         items=item_schemas
@@ -647,6 +662,8 @@ def reject_indent(indent_id: UUID, db: Session = Depends(get_db), current_user: 
         approved_by=indent.approved_by,
         approved_at=indent.approved_at,
         indent_number=indent.indent_number,
+        required_by=indent.required_by,
+        notes=indent.notes,
         status=indent.status,
         created_at=indent.created_at,
         items=item_schemas
@@ -705,6 +722,8 @@ def cancel_indent(indent_id: UUID, db: Session = Depends(get_db), current_user: 
         approved_by=indent.approved_by,
         approved_at=indent.approved_at,
         indent_number=indent.indent_number,
+        required_by=indent.required_by,
+        notes=indent.notes,
         status=indent.status,
         created_at=indent.created_at,
         items=item_schemas
