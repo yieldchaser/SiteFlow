@@ -15,6 +15,8 @@ import PageShell from "@/components/layout/PageShell";
 import PageHeader from "@/components/PageHeader";
 import SegmentedTabs from "@/components/ui/Tabs";
 import { EmptyState } from "@/components/ui/EmptyState";
+import SitePicker from "@/components/SitePicker";
+import FieldHint from "@/components/ui/FieldHint";
 
 const STATUS_TONES: Record<string, BadgeTone> = {
   Present: "success",
@@ -36,8 +38,8 @@ const formatPayrollMonth = (ym: string | null | undefined): string => {
 
 const LOCALIZATION: Record<string, any> = {
   English: {
-    title: "Attendance & Payroll",
-    subtitle: "GPS Punch-in · Face Recognition · Salary Processing",
+    title: "Attendance",
+    subtitle: "Who is on site each day: staff punches and subcontractor crews",
     todayTab: "Today's Attendance",
     payrollTab: "Payroll Runs",
     staffSubTab: "Site Staff",
@@ -119,8 +121,13 @@ const PUNCH_QUEUE_KEY = "siteflow-punch-queue";
 export default function AttendancePage() {
   const params = useParams();
   const companyId = params?.company_id as string;
-  const { activeProjectId } = useProject();
-  const projectId = activeProjectId;
+  const { activeProjectId, projects, projectsLoadingState } = useProject();
+  // Attendance is marked site by site. Only a real site of this company
+  // counts as picked; the page used to mark against whichever site was last
+  // used, with nothing on screen saying which.
+  const activeSite = projects.find((p) => p.id === activeProjectId);
+  const projectId = activeSite ? activeProjectId : "";
+  const siteName = activeSite ? (activeSite.name || activeSite.project_name || "") : "";
   // Supervisors mark attendance; only payroll roles see the pay runs.
   const { can, loaded: permsLoaded } = usePermissions();
   const seesPayroll = permsLoaded && can("payroll:view");
@@ -324,9 +331,8 @@ export default function AttendancePage() {
   const [customMultiplierVal, setCustomMultiplierVal] = useState<string>("");
   
   // Subcontractor entry drawer
-  const [selectedSubcon, setSelectedSubcon] = useState<any | null>(null);
-  const [subconRows, setSubconRows] = useState<any[]>([]);
-  const [subconPhoto, setSubconPhoto] = useState<string>("");
+  const [siteCrews, setSiteCrews] = useState<any[]>([]);
+  const [crewsLoadedFor, setCrewsLoadedFor] = useState("");
   
   const strings = LOCALIZATION[lang] || LOCALIZATION.English;
   const geofenceConfigured = isGeofenceConfigured(projectSettings);
@@ -559,57 +565,44 @@ export default function AttendancePage() {
   };
 
   // Submit subcontractor attendance
-  const submitSubconAttendance = async () => {
-    if (!selectedSubcon) return;
-    const rowsToPost = subconRows.filter((row) => row.count > 0);
-    if (rowsToPost.length === 0) {
-      alert("No crew rows with a worker count entered. Add a row and enter the worker count before saving.");
-      return;
-    }
-    let saved = 0;
-    let failed = 0;
-    for (const row of rowsToPost) {
-      const body = {
-        project_id: projectId,
-        subcontractor_id: selectedSubcon.company_team_id,
-        attendance_date: new Date().toISOString(),
-        labor_role: row.role,
-        worker_count: row.count,
-        shift_multiplier: row.shift,
-        overtime_hours: row.ot,
-        allowance: row.allowance,
-        deduction: row.deduction,
-        notes: row.notes,
-        photo_url: subconPhoto || null,
-      };
-      try {
-        const res = await fetch(`${getApiHost()}/apis/v3/subcon/attendance`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...(authHeaders() || {}) },
-          body: JSON.stringify(body),
-        });
-        if (res.ok) {
-          saved += 1;
-        } else {
-          await res.json().catch(() => ({}));
-          failed += 1;
-        }
-      } catch (err) {
-        console.error(err);
-        failed += 1;
-      }
-    }
-    if (failed > 0) {
-      alert(`Subcontractor crew attendance for ${selectedSubcon.name}: ${saved} row(s) saved, ${failed} row(s) FAILED and were not recorded. The drawer stays open so you can retry.`);
-      return;
-    }
-    alert(`Subcontractor crew attendance saved for ${selectedSubcon.name} (${saved} row(s)).`);
-    setSelectedSubcon(null);
-  };
+  // Crews are logged on the Subcontractors page; here the supervisor sees
+  // who came for the day. There used to be a second crew form here that
+  // started every row with a placeholder role and 0 workers.
+  useEffect(() => {
+    if (!projectId || subTab !== "subcon") return;
+    let live = true;
+    fetch(`${getApiHost()}/apis/v3/subcon/attendance/${projectId}/${date}`, { headers: authHeaders() })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((d) => { if (live) { setSiteCrews(Array.isArray(d) ? d : []); setCrewsLoadedFor(`${projectId}|${date}`); } })
+      .catch(() => { if (live) { setSiteCrews([]); setCrewsLoadedFor(`${projectId}|${date}`); } });
+    return () => { live = false; };
+  }, [projectId, date, subTab]);
+  const crewsLoading = crewsLoadedFor !== `${projectId}|${date}`;
+  const subName = (id: string) => subcontractors.find((s) => String(s.company_team_id) === String(id))?.name || "Subcontractor";
+  const logCrewsHref = `/c/${companyId}/d/subcon?project=${projectId}&tab=attendance&date=${date}`;
 
-  const addSubconRow = () => {
-    setSubconRows([...subconRows, { role: "New Role", count: 0, shift: 1.0, ot: 0, allowance: 0, deduction: 0, notes: "" }]);
+  // One line per person at this site: marked or not. The table used to list
+  // only rows already punched, so nobody could see who was still missing.
+  const isToday = date === todayLocalISO();
+  const dayLabel = isToday ? "today" : new Date(date + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+  const logByEmp: Record<string, any> = {};
+  dbLogs.forEach((l) => { logByEmp[String(l.employee_id)] = l; });
+  const roster: { id: string; name: string; designation: string; log: any | null }[] = [
+    ...employees.map((e) => ({ id: String(e.id), name: e.name, designation: e.designation || "", log: logByEmp[String(e.id)] || null })),
+    // Someone marked here who is now listed at another site still shows.
+    ...dbLogs
+      .filter((l) => !employees.some((e) => String(e.id) === String(l.employee_id)))
+      .map((l) => ({ id: String(l.employee_id), name: "Staff from another site", designation: "", log: l })),
+  ];
+  const markedCount = roster.filter((r) => r.log).length;
+  const presentCount = roster.filter((r) => r.log && r.log.status !== "Absent").length;
+  const howMarked = (log: any) => {
+    if (log.marked_manually) return `By hand${log.marked_by ? `, ${log.marked_by}` : ""}`;
+    if (log.location_verified) return "GPS, at site";
+    if (log.distance_from_site_m != null) return `GPS, ${Math.round(log.distance_from_site_m)} m from site`;
+    return "GPS, site location not set";
   };
+  const fmtTime = (t: string | null) => (t ? new Date(t).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" }) : "—");
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
@@ -623,16 +616,17 @@ export default function AttendancePage() {
         subtitle={strings.subtitle}
       >
         <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 text-xs text-muted bg-elevated border border-border-custom px-3 py-1.5 rounded-lg"><Icon name="location_pin" className="w-3.5 h-3.5" />{geofenceBadge}</span>
-          <button
+          <SitePicker />
+          {projectId && <span className="inline-flex items-center gap-1.5 text-xs text-muted bg-elevated border border-border-custom px-3 py-1.5 rounded-lg"><Icon name="location_pin" className="w-3.5 h-3.5" />{geofenceBadge}</span>}
+          {projectId && <button
             onClick={() => {
               fetchProjectSettings();
               setIsSettingsModalOpen(true);
             }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary/20 hover:bg-primary/30 border border-border-custom text-primary font-bold text-xs transition-all cursor-pointer"
           >
-            <Icon name="settings" className="w-3.5 h-3.5" />Project Settings
-          </button>
+            <Icon name="settings" className="w-3.5 h-3.5" />Site location
+          </button>}
           <button onClick={() => setShowLanguageDrawer(true)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-input border border-border-custom text-muted hover:text-foreground text-xs font-bold transition-all cursor-pointer">
             <Icon name="globe" className="w-3.5 h-3.5" />Language: <strong className="text-primary">{lang}</strong>
           </button>
@@ -660,7 +654,17 @@ export default function AttendancePage() {
               <Icon name="warning" className="w-4 h-4 shrink-0" /> You are offline. Showing cached data. Some actions may be delayed.
             </div>
           )}
-          {tab === "today" && (
+          {tab === "today" && !projectId && (
+            projectsLoadingState === "loading" ? (
+              <div className="text-center text-muted text-xs py-8">Loading your sites...</div>
+            ) : (
+              <EmptyState
+                title={projectsLoadingState === "failed" ? "Could not load your sites" : projects.length ? "Pick the site" : "No sites yet"}
+                description={projectsLoadingState === "failed" ? "Check your connection and reload the page." : "Attendance is marked site by site. Pick the site at the top right."}
+              />
+            )
+          )}
+          {tab === "today" && projectId && (
             <>
               {/* Sub tabs and date picker */}
               <div className="flex justify-between items-center border-b border-border-custom pb-1">
@@ -673,11 +677,13 @@ export default function AttendancePage() {
                   </button>
                 </div>
                 <div className="flex items-center gap-2 pr-2">
-                  <span className="text-[10px] uppercase font-bold text-muted">Selected Date:</span>
+                  <button type="button" onClick={() => { const d = new Date(date + "T00:00:00"); d.setDate(d.getDate() - 1); setDate(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`); }} className="px-2 py-1 rounded border border-border-custom text-[10px] font-bold text-muted hover:text-foreground cursor-pointer">Previous day</button>
+                  {!isToday && <button type="button" onClick={() => setDate(todayLocalISO())} className="px-2 py-1 rounded border border-border-custom text-[10px] font-bold text-muted hover:text-foreground cursor-pointer">Today</button>}
                   <input
                     type="date"
                     value={date}
-                    onChange={(e) => setDate(e.target.value)}
+                    max={todayLocalISO()}
+                    onChange={(e) => e.target.value && setDate(e.target.value)}
                     className="bg-input border border-border-custom text-foreground rounded-lg px-2.5 py-1 text-xs font-semibold focus:outline-none focus:border-primary text-right"
                   />
                 </div>
@@ -689,25 +695,26 @@ export default function AttendancePage() {
                   <div className="bg-card border border-border-custom rounded-lg p-5 space-y-4">
                     <div className="flex flex-col gap-4 md:flex-row md:items-end justify-between">
                       <div className="space-y-3 flex-1">
-                        <label className="block text-xs font-bold text-muted">Select Staff / Labor Employee</label>
+                        <label className="block text-xs font-bold text-muted">Who is punching</label>
                         <select 
                           value={selectedEmpId} 
                           onChange={(e) => setSelectedEmpId(e.target.value)}
                           className="w-full bg-input border border-border-custom text-foreground rounded-lg p-2 text-xs"
                         >
                           {employees.length === 0 ? (
-                            <option>No active employees found</option>
+                            <option>No staff at {siteName} yet</option>
                           ) : (
                             employees.map((emp) => (
                               <option key={emp.id} value={emp.id}>{emp.name} ({(emp.employee_code ?? emp.code) ? (emp.employee_code ?? emp.code) + ", " : ""}{emp.designation || "—"})</option>
                             ))
                           )}
                         </select>
+                        {employees.length === 0 && <FieldHint text="Add staff to this site to punch them in." href={`/c/${companyId}/d/payroll-attendance`} linkLabel="Open Payroll, People" />}
                       </div>
                       
                       {/* Shift Multiplier presets */}
                       <div className="space-y-2">
-                        <label className="block text-xs font-bold text-muted">Shift Multiplier</label>
+                        <label className="block text-xs font-bold text-muted">Shift</label>
                         <div className="flex gap-2">
                           {[0.5, 1.0, 2.0].map((val) => (
                             <button
@@ -715,7 +722,7 @@ export default function AttendancePage() {
                               onClick={() => { setPunchMultiplier(val); setCustomMultiplierVal(""); }}
                               className={`px-3 py-1.5 rounded-lg border text-xs font-bold transition-all ${punchMultiplier === val ? "bg-primary text-white border-primary" : "bg-input border-border-custom text-muted hover:text-foreground"}`}
                             >
-                              {val}x
+                              {val === 0.5 ? "Half day" : val === 1.0 ? "Full day" : "Double"}
                             </button>
                           ))}
                           <button
@@ -757,62 +764,54 @@ export default function AttendancePage() {
                     {syncMessage && <div className="text-[10px] text-muted font-sans">{syncMessage}</div>}
                   </div>
 
-                  {/* Log list */}
+                  {/* Roster for the day */}
                   <div className="bg-card border border-border-custom rounded-lg overflow-hidden">
-                    <div className="px-5 py-3 border-b border-border-custom flex items-center justify-between">
-                      <h2 className="text-xs font-bold text-muted uppercase tracking-wider">{strings.workerLog}</h2>
-                      <span className="inline-flex items-center gap-1.5 text-[10px] text-success font-semibold">
-                        <span className="h-1.5 w-1.5 rounded-full bg-success" /> Real-time Logs
-                      </span>
+                    <div className="px-5 py-3 border-b border-border-custom flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="text-xs font-bold text-muted uppercase tracking-wider">{strings.workerLog}, {dayLabel}</h2>
+                      {roster.length > 0 && (
+                        <span className="text-[11px] text-muted">{markedCount} of {roster.length} marked · {presentCount} present</span>
+                      )}
                     </div>
                     <div className="overflow-x-auto">
                       <table className="w-full text-xs">
                         <thead>
                           <tr className="border-b border-border-custom text-muted">
                             <th className="text-left px-5 py-3 font-semibold">Worker</th>
-                            <th className="text-left px-5 py-3 font-semibold">Clock In</th>
-                            <th className="text-left px-5 py-3 font-semibold">Clock Out</th>
-                            <th className="text-left px-5 py-3 font-semibold">Multiplier</th>
-                            <th className="text-left px-5 py-3 font-semibold">GPS Verified</th>
-                            <th className="text-left px-5 py-3 font-semibold">Distance</th>
+                            <th className="text-left px-5 py-3 font-semibold">In</th>
+                            <th className="text-left px-5 py-3 font-semibold">Out</th>
+                            <th className="text-left px-5 py-3 font-semibold">Shift</th>
+                            <th className="text-left px-5 py-3 font-semibold">How marked</th>
                             <th className="text-left px-5 py-3 font-semibold">Status</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {dbLogs.length === 0 ? (
+                          {roster.length === 0 ? (
                             <tr>
-                              <td colSpan={7} className="p-8">
+                              <td colSpan={6} className="p-8">
                                 <EmptyState
-                                  title="No attendance logs found for today"
-                                  description="Punches recorded via mobile face recognition or the form above will appear here."
+                                  title={`No staff at ${siteName} yet`}
+                                  description="Staff assigned to this site are listed here each day, marked or not. Subcontractor crews are under Labour Contractor."
                                 />
                               </td>
                             </tr>
                           ) : (
-                            dbLogs.map((log) => {
-                              const empName = employees.find(e => e.id === log.employee_id)?.name || "Unknown";
-                              return (
-                                <tr key={log.id} className="border-b border-border-custom hover:bg-elevated transition-all">
-                                  <td className="px-5 py-3 font-semibold text-foreground">{empName}</td>
-                                  <td className="px-5 py-3 text-muted font-sans">{log.punch_in ? new Date(log.punch_in).toLocaleTimeString() : "—"}</td>
-                                  <td className="px-5 py-3 text-muted font-sans">{log.punch_out ? new Date(log.punch_out).toLocaleTimeString() : "—"}</td>
-                                  <td className="px-5 py-3 text-muted font-bold">{log.shift_multiplier || 1.0}x</td>
-                                  <td className="px-5 py-3">
-                                    {log.location_verified ? (
-                                      <span className="inline-flex items-center gap-1 text-success font-medium">
-                                        <Icon name="check" className="w-3.5 h-3.5" /> Yes
-                                      </span>
-                                    ) : (
-                                      <Badge tone="danger" className="uppercase tracking-wider font-bold">Location (Not Verified)</Badge>
-                                    )}
-                                  </td>
-                                  <td className="px-5 py-3 text-muted font-sans">{log.distance_from_site_m ? `${log.distance_from_site_m}m` : "0m (Inside)"}</td>
-                                  <td className="px-5 py-3">
-                                    <Badge tone={STATUS_TONES[log.status] || "success"}>{formatLabel(log.status)}</Badge>
-                                  </td>
-                                </tr>
-                              )
-                            })
+                            roster.map((r) => (
+                              <tr key={r.id} className="border-b border-border-custom hover:bg-elevated transition-all">
+                                <td className="px-5 py-3">
+                                  <div className="font-semibold text-foreground">{r.name}</div>
+                                  {r.designation && <div className="text-[10px] text-muted">{r.designation}</div>}
+                                </td>
+                                <td className="px-5 py-3 text-muted font-sans">{r.log ? fmtTime(r.log.punch_in) : "—"}</td>
+                                <td className="px-5 py-3 text-muted font-sans">{r.log ? fmtTime(r.log.punch_out) : "—"}</td>
+                                <td className="px-5 py-3 text-muted">{r.log ? (Number(r.log.shift_multiplier) === 0.5 ? "Half day" : Number(r.log.shift_multiplier) === 2 ? "Double" : Number(r.log.shift_multiplier || 1) === 1 ? "Full day" : `${r.log.shift_multiplier}x`) : "—"}</td>
+                                <td className="px-5 py-3 text-muted">{r.log ? howMarked(r.log) : "—"}</td>
+                                <td className="px-5 py-3">
+                                  {r.log
+                                    ? <Badge tone={STATUS_TONES[r.log.status] || "neutral"}>{formatLabel(r.log.status)}</Badge>
+                                    : <Badge tone="neutral">Not marked</Badge>}
+                                </td>
+                              </tr>
+                            ))
                           )}
                         </tbody>
                       </table>
@@ -822,177 +821,58 @@ export default function AttendancePage() {
               )}
 
               {subTab === "subcon" && (
-                <div className="space-y-5">
-                  <div className="grid gap-4 md:grid-cols-3">
-                    {subcontractors.length === 0 ? (
-                      <div className="md:col-span-3">
-                        <EmptyState
-                          title="No subcontractors found"
-                          description="Register subcontractors to log daily labour crew attendance and track worker headcounts."
-                          action={{
-                            label: "Manage Subcontractors",
-                            href: `/c/${companyId}/d/subcon`,
-                          }}
-                        />
-                      </div>
-                    ) : (
-                      subcontractors.map((sc) => (
-                        <div key={sc.company_team_id} className="bg-card border border-border-custom rounded-lg p-5 flex flex-col justify-between hover:border-border-custom transition-all">
-                          <div>
-                            <h3 className="text-sm font-bold text-foreground">{sc.name}</h3>
-                            <p className="text-[10px] text-muted mt-1">{sc.phone ? `Contact: ${sc.phone}` : "Labour Provider Crew"}</p>
-                          </div>
-                          <button
-                            onClick={() => { setSelectedSubcon(sc); setSubconPhoto(""); }}
-                            className="mt-6 w-full py-2 bg-primary/10 border border-primary/20 text-primary text-xs font-bold rounded-md hover:bg-primary/20 transition-all inline-flex items-center justify-center gap-1 cursor-pointer"
-                          >
-                            Log Daily Crew Size
-                            <Icon name="arrow_forward" className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ))
-                    )}
-                  </div>
-
-                  {/* Subcontractor Entry Drawer Modal */}
-                  {selectedSubcon && (
-                    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-                      <div className="bg-background border border-border-custom rounded-lg w-full max-w-4xl max-h-[85vh] overflow-hidden flex flex-col shadow-2xl">
-                        <div className="px-6 py-4 border-b border-border-custom flex items-center justify-between">
-                          <div>
-                            <h2 className="text-sm font-extrabold text-foreground">Log Subcontractor Crew Attendance</h2>
-                            <p className="text-[10px] text-muted mt-0.5">{selectedSubcon.name} · Role Allocation Grid</p>
-                          </div>
-                          <button onClick={() => setSelectedSubcon(null)} className="text-muted hover:text-foreground cursor-pointer"><Icon name="close" className="w-5 h-5" /></button>
-                        </div>
-                        
-                        <div className="p-6 overflow-y-auto space-y-6 flex-1">
-                          {/* Role Count Stepper Grid */}
-                          <div className="space-y-4">
-                            <h3 className="text-xs font-bold text-muted uppercase tracking-wider">Crew Size Matrix</h3>
-                            <div className="overflow-hidden rounded-md border border-border-custom bg-input">
-                              <table className="w-full text-xs">
-                                <thead>
-                                  <tr className="bg-elevated border-b border-border-custom text-muted">
-                                    <th className="px-4 py-2.5 text-left font-semibold">Labor Role</th>
-                                    <th className="px-4 py-2.5 text-left font-semibold">Worker Count</th>
-                                    <th className="px-4 py-2.5 text-left font-semibold">Shift Multiplier</th>
-                                    <th className="px-4 py-2.5 text-left font-semibold">Overtime (Hrs)</th>
-                                    <th className="px-4 py-2.5 text-left font-semibold">Allowance (₹)</th>
-                                    <th className="px-4 py-2.5 text-left font-semibold">Deductions (₹)</th>
-                                    <th className="px-4 py-2.5 text-left font-semibold">Notes</th>
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {subconRows.map((row, idx) => (
-                                    <tr key={idx} className="border-b border-border-custom hover:bg-elevated">
-                                      <td className="px-4 py-2">
-                                        <input
-                                          type="text"
-                                          value={row.role}
-                                          onChange={(e) => {
-                                            const next = [...subconRows];
-                                            next[idx].role = e.target.value;
-                                            setSubconRows(next);
-                                          }}
-                                          className="bg-elevated border border-border-custom rounded px-2 py-1 text-xs text-foreground w-28"
-                                        />
-                                      </td>
-                                      <td className="px-4 py-2">
-                                        <input
-                                          type="number"
-                                          value={row.count}
-                                          onChange={(e) => {
-                                            const next = [...subconRows];
-                                            next[idx].count = parseInt(e.target.value) || 0;
-                                            setSubconRows(next);
-                                          }}
-                                          className="bg-elevated border border-border-custom rounded px-2 py-1 text-xs text-foreground w-16"
-                                        />
-                                      </td>
-                                      <td className="px-4 py-2">
-                                        <input
-                                          type="number"
-                                          step="0.05"
-                                          value={row.shift}
-                                          onChange={(e) => {
-                                            const next = [...subconRows];
-                                            next[idx].shift = parseFloat(e.target.value) || 1.0;
-                                            setSubconRows(next);
-                                          }}
-                                          className="bg-elevated border border-border-custom rounded px-2 py-1 text-xs text-foreground w-16"
-                                        />
-                                      </td>
-                                      <td className="px-4 py-2">
-                                        <input
-                                          type="number"
-                                          value={row.ot}
-                                          onChange={(e) => {
-                                            const next = [...subconRows];
-                                            next[idx].ot = parseFloat(e.target.value) || 0;
-                                            setSubconRows(next);
-                                          }}
-                                          className="bg-elevated border border-border-custom rounded px-2 py-1 text-xs text-foreground w-16"
-                                        />
-                                      </td>
-                                      <td className="px-4 py-2">
-                                        <input
-                                          type="number"
-                                          value={row.allowance}
-                                          onChange={(e) => {
-                                            const next = [...subconRows];
-                                            next[idx].allowance = parseFloat(e.target.value) || 0;
-                                            setSubconRows(next);
-                                          }}
-                                          className="bg-elevated border border-border-custom rounded px-2 py-1 text-xs text-foreground w-20"
-                                        />
-                                      </td>
-                                      <td className="px-4 py-2">
-                                        <input
-                                          type="number"
-                                          value={row.deduction}
-                                          onChange={(e) => {
-                                            const next = [...subconRows];
-                                            next[idx].deduction = parseFloat(e.target.value) || 0;
-                                            setSubconRows(next);
-                                          }}
-                                          className="bg-elevated border border-border-custom rounded px-2 py-1 text-xs text-foreground w-20"
-                                        />
-                                      </td>
-                                      <td className="px-4 py-2">
-                                        <input
-                                          type="text"
-                                          value={row.notes}
-                                          onChange={(e) => {
-                                            const next = [...subconRows];
-                                            next[idx].notes = e.target.value;
-                                            setSubconRows(next);
-                                          }}
-                                          placeholder="Remarks"
-                                          className="bg-elevated border border-border-custom rounded px-2 py-1 text-xs text-foreground w-full"
-                                        />
-                                      </td>
-                                    </tr>
-                                  ))}
-                                </tbody>
-                              </table>
-                            </div>
-                            <button onClick={addSubconRow} className="text-xs text-secondary font-bold hover:underline">+ Add Another Labor Role</button>
-                          </div>
-
-                          {/* Crew Photo upload */}
-                          <div className="space-y-2 border-t border-border-custom pt-4">
-                            <h3 className="text-xs font-bold text-muted uppercase tracking-wider">Crew Presence Verification</h3>
-                          </div>
-                        </div>
-
-                        <div className="px-6 py-4 border-t border-border-custom bg-background flex items-center justify-end gap-3">
-                          <button onClick={() => setSelectedSubcon(null)} className="px-4 py-2 text-xs font-bold text-muted hover:text-foreground rounded-md transition-all">Cancel</button>
-                          <button onClick={submitSubconAttendance} className="px-5 py-2.5 text-xs font-bold text-white bg-primary rounded-md hover:opacity-90 transition-all">Save Crew Logs</button>
-                        </div>
-                      </div>
+                <div className="bg-card border border-border-custom rounded-lg overflow-hidden">
+                  <div className="px-5 py-3 border-b border-border-custom flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-xs font-bold text-muted uppercase tracking-wider">Subcontractor crews, {dayLabel}</h2>
+                      {siteCrews.length > 0 && (
+                        <p className="text-[11px] text-muted mt-0.5">
+                          {siteCrews.reduce((n, c) => n + Number(c.worker_count || 0), 0)} workers in {siteCrews.length} {siteCrews.length === 1 ? "crew" : "crews"}
+                        </p>
+                      )}
                     </div>
-                  )}
+                    <Link href={logCrewsHref} className="px-3 py-1.5 rounded-md bg-primary text-white text-xs font-bold hover:opacity-90">Log crews for this day</Link>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="border-b border-border-custom text-muted">
+                          <th className="text-left px-5 py-3 font-semibold">Subcontractor</th>
+                          <th className="text-left px-5 py-3 font-semibold">Crew</th>
+                          <th className="text-right px-5 py-3 font-semibold">Workers</th>
+                          <th className="text-left px-5 py-3 font-semibold">Shift</th>
+                          <th className="text-right px-5 py-3 font-semibold">Overtime hours</th>
+                          <th className="text-left px-5 py-3 font-semibold">Notes</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {crewsLoading ? (
+                          <tr><td colSpan={6} className="py-6 text-center text-muted">Loading crews...</td></tr>
+                        ) : siteCrews.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="p-8">
+                              <EmptyState
+                                title={`No crews logged at ${siteName} for ${dayLabel}`}
+                                description={subcontractors.length ? "Log each subcontractor's crew size for the day. You can copy the day before and change only what differs." : "Add your labour subcontractors first, then log their crews here each day."}
+                                action={{ label: subcontractors.length ? "Log crews for this day" : "Add a subcontractor", href: subcontractors.length ? logCrewsHref : `/c/${companyId}/d/subcon?project=${projectId}` }}
+                              />
+                            </td>
+                          </tr>
+                        ) : (
+                          siteCrews.map((c) => (
+                            <tr key={c.id} className="border-b border-border-custom">
+                              <td className="px-5 py-3 font-semibold text-foreground">{subName(c.subcontractor_id)}</td>
+                              <td className="px-5 py-3 text-muted">{c.labor_role}</td>
+                              <td className="px-5 py-3 text-right font-bold text-foreground">{c.worker_count}</td>
+                              <td className="px-5 py-3 text-muted">{Number(c.shift_multiplier) === 0.5 ? "Half day" : Number(c.shift_multiplier) === 1.5 ? "One and a half" : Number(c.shift_multiplier) === 2 ? "Double" : "Full day"}</td>
+                              <td className="px-5 py-3 text-right text-muted">{Number(c.overtime_hours || 0) || "—"}</td>
+                              <td className="px-5 py-3 text-muted">{c.notes || "—"}</td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
             </>
@@ -1000,84 +880,6 @@ export default function AttendancePage() {
 
           {tab === "payroll" && (
             <div className="space-y-5">
-              {/* Live Wage Estimator Box */}
-              <div className="bg-input border border-primary/20 rounded-lg p-5 space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h2 className="inline-flex items-center gap-1.5 text-xs font-bold text-primary uppercase tracking-wider"><Icon name="bar_chart" className="w-4 h-4" />Live Wage Estimator</h2>
-                    <p className="text-[10px] text-muted mt-0.5">Real-time payroll estimate: Workers × Rate × Shift + OT + Allowances − Deductions</p>
-                  </div>
-                  <div className="text-right">
-                    <div className="text-[9px] text-muted uppercase tracking-wider">Est. Monthly Outflow</div>
-                    <div className="text-2xl font-black text-primary">
-                      ₹{(
-                        (employees?.reduce((s: any, st: any) => {
-                          const days = 26;
-                          const ot = 0;
-                          const allow = 0;
-                          return s + (st.basic_salary || 15000) * days / 30 + ot + allow;
-                        }, 0) || 0) +
-                        subconRows.reduce((s: any, r: any) => {
-                          const total = r.count * r.rate * (r.shift || 1) + r.count * (r.ot || 0) * (r.rate / 8) + (r.allowance || 0) - (r.deduction || 0);
-                          return s + total;
-                        }, 0)
-                      ).toLocaleString("en-IN")}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Subcontractor wage grid with real calc */}
-                <div className="overflow-x-auto rounded-md border border-border-custom">
-                  <table className="w-full text-xs text-left">
-                    <thead>
-                      <tr className="border-b border-border-custom text-muted text-[9px] uppercase tracking-wider">
-                        <th className="py-2 pl-4 pr-3">Role / Category</th>
-                        <th className="py-2 px-3 text-center">Count</th>
-                        <th className="py-2 px-3 text-center">Rate (₹/day)</th>
-                        <th className="py-2 px-3 text-center">Shift ×</th>
-                        <th className="py-2 px-3 text-center">OT Hours</th>
-                        <th className="py-2 px-3 text-center">Allowance</th>
-                        <th className="py-2 px-3 text-right">Daily Total</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {subconRows.map((row: any, idx: number) => {
-                        const daily = row.count * row.rate * (row.shift || 1) + row.count * (row.ot || 0) * (row.rate / 8) + (row.allowance || 0) - (row.deduction || 0);
-                        return (
-                          <tr key={idx} className="border-b border-border-custom">
-                            <td className="py-2.5 pl-4 pr-3 text-muted font-semibold">{row.role || `Role ${idx + 1}`}</td>
-                            <td className="py-2.5 px-3 text-center font-sans text-foreground font-bold">{row.count}</td>
-                            <td className="py-2.5 px-3 text-center font-sans text-muted">₹{row.rate}</td>
-                            <td className="py-2.5 px-3 text-center">
-                              <select value={row.shift || 1}
-                                onChange={(e) => { const next = [...subconRows]; (next[idx] as any).shift = parseFloat(e.target.value); setSubconRows(next); }}
-                                className="bg-elevated border border-border-custom rounded px-1.5 py-0.5 text-[10px] text-foreground">
-                                {[0.25, 0.5, 0.75, 1.0, 1.5, 2.0].map(v => <option key={v} value={v}>{v}×</option>)}
-                              </select>
-                            </td>
-                            <td className="py-2.5 px-3 text-center">
-                              <input type="number" min={0} value={row.ot || 0}
-                                onChange={(e) => { const next = [...subconRows]; (next[idx] as any).ot = parseFloat(e.target.value) || 0; setSubconRows(next); }}
-                                className="bg-elevated border border-border-custom rounded px-1.5 py-0.5 text-[10px] text-foreground w-12 text-center" placeholder="0" />
-                            </td>
-                            <td className="py-2.5 px-3 text-center font-sans text-muted">₹{row.allowance || 0}</td>
-                            <td className="py-2.5 pr-4 text-right font-sans font-bold text-success">₹{daily.toLocaleString("en-IN")}</td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                    <tfoot>
-                      <tr className="border-t border-border-custom bg-background">
-                        <td colSpan={6} className="py-2.5 pl-4 text-xs font-bold text-muted">Subcontractor Daily Total</td>
-                        <td className="py-2.5 pr-4 text-right font-bold text-primary font-sans text-sm">
-                          ₹{subconRows.reduce((s: any, r: any) => s + r.count * r.rate * (r.shift || 1) + r.count * (r.ot || 0) * (r.rate / 8) + (r.allowance || 0) - (r.deduction || 0), 0).toLocaleString("en-IN")}
-                        </td>
-                      </tr>
-                    </tfoot>
-                  </table>
-                </div>
-              </div>
-
               {/* Month-end Payroll Compilation */}
               <div className="bg-input border border-border-custom rounded-lg overflow-hidden">
                 <div className="px-5 py-3 border-b border-border-custom flex items-center justify-between">

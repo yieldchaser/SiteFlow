@@ -2,7 +2,7 @@
 import Badge, { type BadgeTone } from "@/components/ui/Badge";
 
 import React, { useState, useEffect } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useProject } from "@/context/ProjectContext";
 import { getApiHost, readErrorDetail, detailToMessage} from "@/lib/api";
 import { authHeaders, formatLabel, todayLocalISO, toLocalISODate, formatDate } from "@/lib/siteflow";
@@ -451,6 +451,21 @@ export default function SubconPage() {
       fetchAttendance(attendanceDate);
     }
   }, [projectId, companyId, activeTab]);
+
+  // The Attendance page sends supervisors here to log crews for a day.
+  // Read through the router: on an in-app link the address bar is not yet
+  // updated when the page first runs.
+  const searchParams = useSearchParams();
+  const linkTab = searchParams.get("tab");
+  const linkDate = searchParams.get("date") || "";
+  useEffect(() => {
+    if (linkTab !== "attendance") return;
+    const t = setTimeout(() => {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(linkDate)) setAttendanceDate(linkDate);
+      setActiveTab("attendance");
+    }, 0);
+    return () => clearTimeout(t);
+  }, [linkTab, linkDate]);
 
   useEffect(() => {
     if (typeof window !== "undefined") {

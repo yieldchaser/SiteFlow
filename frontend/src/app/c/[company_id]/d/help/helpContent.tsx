@@ -899,7 +899,7 @@ export function getHelpCategories(companyId: string): HelpCategory[] {
           a: (
             <>
               <p>
-                You will need project GPS coordinates and a boundary radius configured in project settings.
+                Set the site location first: on the Attendance page press Site location and enter the site's GPS coordinates and boundary radius.
               </p>
               <p className="mt-2">
                 Open the sidebar, navigate to "Site Operations", and select{" "}

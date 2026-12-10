@@ -106,7 +106,10 @@ def test_pin_R2_003_delete_logs_entity_types():
 def test_pin_R2_060_no_fabricated_coordinates():
     d = _read_frontend("src/app/c/[company_id]/d/attendance/page.tsx")
     p = _read_frontend("src/app/c/[company_id]/p/[project_id]/attendance/page.tsx")
+    assert "d/attendance?project=" in p, "site attendance page must redirect to the one attendance page"
     for src in (d, p):
+        if "redirect(" in src:
+            continue
         assert "Location unavailable. Punch not recorded" in src, "R2-060 location guard regressed"
         assert "12.9716" not in src, "R2-060 fabricated Bangalore coords reintroduced"
         assert "Metro Geofence Yard" not in src, "R2-060 fabricated geofence label reintroduced"
@@ -160,8 +163,8 @@ def test_pin_R2_084_dashboard_status_normalization():
 def test_pin_R2_014_flush_queue_honest_counts():
     d = _read_frontend("src/app/c/[company_id]/d/attendance/page.tsx")
     p = _read_frontend("src/app/c/[company_id]/p/[project_id]/attendance/page.tsx")
-    for src in (d, p):
-        assert "failed and remain queued" in src, "R2-014 honest flush message regressed"
+    assert "failed and remain queued" in d, "R2-014 honest flush message regressed"
+    assert "d/attendance?project=" in p, "site attendance page must redirect to the one attendance page"
 
 
 def test_pin_R2_107_dates_default_to_today():

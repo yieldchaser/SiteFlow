@@ -28,4 +28,5 @@ def test_c11_attendance_offline_queue_sends_captured_at():
     ).read_text(encoding="utf-8")
 
     assert "captured_at: punch.time" in d_att, "d/attendance flushQueue does not send captured_at"
-    assert "captured_at: punch.time" in p_att, "p/attendance flushQueue does not send captured_at"
+    # The site copy now hands over to the company page, which does the work.
+    assert "d/attendance?project=" in p_att, "p/attendance no longer redirects to the one attendance page"
