@@ -89,7 +89,7 @@ def test_bill_cannot_link_to_match_disagreeing_on_amount(client, db, make_tenant
     link = client.patch(f"/apis/v3/billing/bills/{other_bill.id}/match", headers=hdr,
                         json={"match_id": match_id})
     assert link.status_code == 400, link.text
-    assert "does not agree" in link.json()["detail"], link.text
+    assert "different bill amount" in link.json()["detail"], link.text
 
     # A bill for the same figure still links cleanly.
     agree_bill = _mk_bill(db, comp, team, project, 60000)

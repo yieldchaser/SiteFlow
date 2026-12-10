@@ -594,7 +594,7 @@ PROJECT_CASCADE_CHILDREN = [
     models.WorkOrder, models.Bill, models.DebitNote, models.CreditNote,
     models.StaffEmployee, models.AttendanceLog, models.Timesheet, models.PayrollRun,
     models.SiteInspection, models.NCR, models.MaterialTestResult, models.ClientReport,
-    models.EquipmentDeployment, models.FuelLog, models.SafetyIncident,
+    models.EquipmentDeployment, models.EquipmentDailyLog, models.FuelLog, models.SafetyIncident,
     models.ToolboxTalk, models.PPECheck, models.DailyProgressReport,
     models.TallyCostCentreMapping, models.SubcontractorAttendance,
     models.ThreeWayMatch, models.MaterialWastage, models.ChatGroup,

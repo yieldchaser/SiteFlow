@@ -1,4 +1,5 @@
 import logging
+import re
 from uuid import UUID
 from datetime import datetime, timezone
 from typing import List, Optional
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.auth import get_current_user, verify_project_in_company, verify_company_access, verify_project_access, get_company_membership, require_permission
 from app.party_names import resolve_party_name
+from app.office_projects import refuse_on_office
 from app.models import (
     MaterialIndent, MaterialIndentItem,
     PurchaseOrder, PurchaseOrderItem,
@@ -207,6 +209,8 @@ class StockRow(BaseModel):
     unit: Optional[str] = None
     received: float = 0.0
     consumed: float = 0.0
+    # Sent to another site: out of this site's stock, but not used here.
+    sent_out: float = 0.0
     adjusted: float = 0.0        # net of "adjustment" corrections (R2-387); kept out of received/consumed
     current_stock: float = 0.0   # may be negative on over-consumption (no clamp)
     reserved: float = 0.0
@@ -231,6 +235,9 @@ class TransactionCreateRequest(BaseModel):
     # The reason is mandatory and stored with the row; adjustments are excluded
     # from received/consumed aggregates so consumption analytics stay truthful.
     reason: Optional[str] = None
+    # A transfer between sites: the other site that receives the material. The
+    # receiving site gets a matching "received" movement naming this site.
+    to_project_id: Optional[UUID] = None
 
     @field_validator("qty")
     @classmethod
@@ -252,7 +259,77 @@ class InventoryPatchRequest(BaseModel):
 # Movement classification for stock math
 RECEIVED_TYPES = {"received", "returned"}
 CONSUMED_TYPES = {"used", "transferred"}
+_TRANSFER_IN_PREFIX = "Transferred from "
 ADJUSTMENT_TYPES = {"adjustment"}
+
+_OFFICE_REFUSAL = "Indents, purchase orders, goods receipts and stock movements"
+
+_UNIT_WORDS = {
+    "bag": "bag", "bags": "bag",
+    "kg": "kg", "kgs": "kg", "kilogram": "kg", "kilograms": "kg",
+    "no": "nos", "nos": "nos", "number": "nos", "numbers": "nos", "pc": "nos", "pcs": "nos",
+    "piece": "nos", "pieces": "nos", "unit": "nos", "units": "nos",
+    "mt": "tonne", "ton": "tonne", "tons": "tonne", "tonne": "tonne", "tonnes": "tonne",
+    "ltr": "ltr", "ltrs": "ltr", "litre": "ltr", "litres": "ltr", "liter": "ltr", "liters": "ltr", "l": "ltr",
+    "cum": "cum", "m3": "cum", "cubicmeter": "cum", "cubicmetre": "cum",
+    "sqm": "sqm", "m2": "sqm", "squaremeter": "sqm", "squaremetre": "sqm",
+    "mtr": "m", "mtrs": "m", "meter": "m", "meters": "m", "metre": "m", "metres": "m", "m": "m",
+}
+
+
+def _unit_key(unit: Optional[str]) -> str:
+    """A unit with case, spaces and dots ignored and common spellings folded
+    together, so "Bag", "bags" and "BAGS." are one unit."""
+    raw = re.sub(r"[\s\.]", "", (unit or "").lower())
+    return _UNIT_WORDS.get(raw, raw)
+
+
+def _units_differ(a: Optional[str], b: Optional[str]) -> bool:
+    if not (a or "").strip() or not (b or "").strip():
+        return False
+    return _unit_key(a) != _unit_key(b)
+
+
+def _cancelled_grn_ids(db: Session):
+    """Subquery of GRN ids that have been cancelled (a cancelled GRN carries a
+    grn_cancellation stock movement; there is no status column on the GRN)."""
+    return db.query(MaterialTransaction.source_ref_id).filter(
+        MaterialTransaction.type == "grn_cancellation",
+        MaterialTransaction.source_ref_id.isnot(None),
+    )
+
+
+def _live_grn_items(db: Session, po_id):
+    """Every GRN line received against a PO on a receipt that is not cancelled."""
+    return (
+        db.query(GRNItem)
+        .join(GoodsReceiptNote, GoodsReceiptNote.id == GRNItem.grn_id)
+        .filter(GoodsReceiptNote.po_id == po_id, GoodsReceiptNote.id.notin_(_cancelled_grn_ids(db)))
+        .all()
+    )
+
+
+def _indent_fully_ordered(db: Session, indent, exclude_po_id=None) -> bool:
+    """True when live purchase orders cover every approved quantity on the indent."""
+    approved: dict = {}
+    for ii in db.query(MaterialIndentItem).filter(MaterialIndentItem.indent_id == indent.id).all():
+        approved[ii.material_name] = approved.get(ii.material_name, 0.0) + float(ii.quantity or 0.0)
+    ordered: dict = {}
+    for po in _live_pos_for_indent(db, indent.id, exclude_po_id):
+        for oi in db.query(PurchaseOrderItem).filter(PurchaseOrderItem.po_id == po.id).all():
+            ordered[oi.material_name] = ordered.get(oi.material_name, 0.0) + float(oi.quantity or 0.0)
+    return all(ordered.get(name, 0.0) >= qty - 1e-9 for name, qty in approved.items())
+
+
+def _live_pos_for_indent(db: Session, indent_id, exclude_po_id=None):
+    q = db.query(PurchaseOrder).filter(
+        PurchaseOrder.indent_id == indent_id,
+        PurchaseOrder.status != "cancelled",
+        PurchaseOrder.approval_flag != "rejected",
+    )
+    if exclude_po_id is not None:
+        q = q.filter(PurchaseOrder.id != exclude_po_id)
+    return q.all()
 
 # 1. Indents
 @router.get("/indents", response_model=List[IndentResponse])
@@ -415,6 +492,11 @@ def create_indent(req: IndentCreateRequest, db: Session = Depends(get_db), curre
     membership = get_company_membership(db, current_user, req.company_id)
     verify_project_in_company(db, req.project_id, req.company_id)
     require_permission(db, current_user, req.company_id, "procurement:edit")
+    refuse_on_office(db, req.project_id, _OFFICE_REFUSAL)
+    # An indent with nothing to buy cannot be approved, ordered or reserved.
+    req.items = [i for i in req.items if float(i.quantity or 0) > 0]
+    if not req.items:
+        raise HTTPException(status_code=422, detail="Add at least one material with a quantity greater than zero.")
     indent_number = (req.indent_number or "").strip() or _generate_indent_number(
         db, req.company_id, req.project_id
     )
@@ -579,6 +661,15 @@ def cancel_indent(indent_id: UUID, db: Session = Depends(get_db), current_user: 
     require_permission(db, current_user, indent.company_id, "procurement:approve")
     if indent.status not in ["approved", "ordered"]:
         raise HTTPException(status_code=400, detail=f"Only approved or ordered indents can be cancelled (current status: {indent.status})")
+    live_pos = _live_pos_for_indent(db, indent.id)
+    if live_pos:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Indent {indent.indent_number} has a live purchase order ({', '.join(p.po_number for p in live_pos)}). "
+                "Cancel the purchase order first, then cancel the indent."
+            ),
+        )
 
     indent.status = "cancelled"
 
@@ -685,6 +776,7 @@ def create_po(req: POCreateRequest, db: Session = Depends(get_db), current_user:
     get_company_membership(db, current_user, req.company_id)
     verify_project_in_company(db, req.project_id, req.company_id)
     require_permission(db, current_user, req.company_id, "procurement:edit")
+    refuse_on_office(db, req.project_id, _OFFICE_REFUSAL)
     # R2-478: Settings -> Workflow Controls -> Material Purchase Order
     # Restriction was stored and rendered but read by nothing. With the control
     # armed, purchase orders may only be raised from an approved material indent
@@ -718,7 +810,7 @@ def create_po(req: POCreateRequest, db: Session = Depends(get_db), current_user:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Material indent does not belong to the supplied company/project",
             )
-        if indent.status != "approved":
+        if indent.status not in ("approved", "ordered"):
             raise HTTPException(
                 status_code=422,
                 detail=(
@@ -729,6 +821,12 @@ def create_po(req: POCreateRequest, db: Session = Depends(get_db), current_user:
         approved_qty: dict = {}
         for ii in db.query(MaterialIndentItem).filter(MaterialIndentItem.indent_id == indent.id).all():
             approved_qty[ii.material_name] = approved_qty.get(ii.material_name, 0.0) + float(ii.quantity or 0.0)
+        # One indent can be split between suppliers: what live purchase orders
+        # already cover is taken off what this one may order.
+        covered_qty: dict = {}
+        for other in _live_pos_for_indent(db, indent.id):
+            for oi in db.query(PurchaseOrderItem).filter(PurchaseOrderItem.po_id == other.id).all():
+                covered_qty[oi.material_name] = covered_qty.get(oi.material_name, 0.0) + float(oi.quantity or 0.0)
         requested_qty: dict = {}
         for item in req.items:
             requested_qty[item.material_name] = requested_qty.get(item.material_name, 0.0) + float(item.quantity)
@@ -739,12 +837,14 @@ def create_po(req: POCreateRequest, db: Session = Depends(get_db), current_user:
                     status_code=422,
                     detail=f"'{name}' is not on indent {indent.indent_number}; only approved indent items may be ordered",
                 )
-            if qty > allowed + 1e-9:
+            already = covered_qty.get(name, 0.0)
+            if qty > allowed - already + 1e-9:
                 raise HTTPException(
                     status_code=422,
                     detail=(
-                        f"'{name}': indent {indent.indent_number} approved {round(allowed, 4)}, "
-                        f"this PO requests {round(qty, 4)}"
+                        f"'{name}': indent {indent.indent_number} approved {round(allowed, 4)}"
+                        + (f", {round(already, 4)} already on other purchase orders" if already > 1e-9 else "")
+                        + f", this PO requests {round(qty, 4)}"
                     ),
                 )
 
@@ -810,8 +910,12 @@ def create_po(req: POCreateRequest, db: Session = Depends(get_db), current_user:
 
     # R2-372: the approved indent is now consumed - "ordered" removes it from
     # the approvable pool so the same approval can never fund a second PO.
+    # An indent split between suppliers stays open until every quantity is on
+    # an order.
     if indent is not None:
-        indent.status = "ordered"
+        db.flush()
+        if _indent_fully_ordered(db, indent):
+            indent.status = "ordered"
 
     db.commit()
     db.refresh(po)
@@ -869,13 +973,9 @@ def _release_indent(db: Session, po: PurchaseOrder) -> None:
     indent = db.query(MaterialIndent).filter(MaterialIndent.id == po.indent_id).first()
     if indent is None or indent.status != "ordered":
         return
-    other_live = db.query(PurchaseOrder).filter(
-        PurchaseOrder.indent_id == po.indent_id,
-        PurchaseOrder.id != po.id,
-        PurchaseOrder.status != "cancelled",
-        PurchaseOrder.approval_flag != "rejected",
-    ).count()
-    if not other_live:
+    # With the other live orders alone, is everything still covered? If not the
+    # indent can be ordered again for what is left.
+    if not _indent_fully_ordered(db, indent, exclude_po_id=po.id):
         indent.status = "approved"
         db.add(indent)
 
@@ -928,6 +1028,19 @@ def cancel_po(po_id: UUID, db: Session = Depends(get_db), current_user: User = D
     cur = (po.status or "").lower()
     if cur in ("cancelled", "closed"):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Purchase order is already {cur}")
+    live_grns = (
+        db.query(GoodsReceiptNote)
+        .filter(GoodsReceiptNote.po_id == po.id, GoodsReceiptNote.id.notin_(_cancelled_grn_ids(db)))
+        .all()
+    )
+    if live_grns:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"{po.po_number} already has goods received against it ({', '.join(g.grn_number for g in live_grns)}). "
+                "Cancel those goods receipts first, then cancel the purchase order."
+            ),
+        )
     po.status = "cancelled"
     po.cancelled_at = datetime.now(timezone.utc)
     po.cancelled_by = current_user.id
@@ -1040,6 +1153,7 @@ def get_grns(project_id: UUID, db: Session = Depends(get_db), _: None = Depends(
 def create_grn(req: GRNCreateRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     membership = get_company_membership(db, current_user, req.company_id)
     require_permission(db, current_user, req.company_id, "procurement:edit")
+    refuse_on_office(db, req.project_id, _OFFICE_REFUSAL)
     # Workflow Controls: Entry Controls (creation date window) — a GRN dated
     # outside the window must be rejected like any other back-dated entry.
     enforce_entry_creation_window(db, req.company_id, req.received_date)
@@ -1064,6 +1178,10 @@ def create_grn(req: GRNCreateRequest, db: Session = Depends(get_db), current_use
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Purchase Order does not belong to the supplied company/project",
         )
+    # A line with nothing received is not a receipt line.
+    req.items = [i for i in req.items if float(i.received_qty or 0) > 0]
+    if not req.items:
+        raise HTTPException(status_code=422, detail="Enter the quantity received for at least one item.")
 
     # R2-239/R2-348: goods receipt is only legal against an APPROVED purchase
     # order. Receiving stock must never be the act that pushes an unapproved
@@ -1088,12 +1206,8 @@ def create_grn(req: GRNCreateRequest, db: Session = Depends(get_db), current_use
     po_lines = db.query(PurchaseOrderItem).filter(PurchaseOrderItem.po_id == req.po_id).all()
     ordered_by_line = {pi.id: float(pi.quantity or 0.0) for pi in po_lines}
     already_received: dict = {}
-    prior_items = (
-        db.query(GRNItem)
-        .join(GoodsReceiptNote, GoodsReceiptNote.id == GRNItem.grn_id)
-        .filter(GoodsReceiptNote.po_id == req.po_id)
-        .all()
-    )
+    # A cancelled receipt no longer counts as received.
+    prior_items = _live_grn_items(db, req.po_id)
     for gi in prior_items:
         already_received[gi.po_item_id] = already_received.get(gi.po_item_id, 0.0) + float(gi.received_qty or 0.0)
 
@@ -1107,6 +1221,18 @@ def create_grn(req: GRNCreateRequest, db: Session = Depends(get_db), current_use
             raise HTTPException(
                 status_code=400,
                 detail=f"PO Item {item.po_item_id} does not belong to PO {req.po_id}",
+            )
+        stock_row = db.query(WarehouseInventory).filter(
+            WarehouseInventory.project_id == req.project_id,
+            WarehouseInventory.material_name == po_item.material_name,
+        ).first()
+        if stock_row is not None and _units_differ(stock_row.unit, po_item.unit):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"'{po_item.material_name}' is ordered in {po_item.unit} but this site keeps its stock in "
+                    f"{stock_row.unit}. Use the same unit on the purchase order, or ask for the stock unit to be corrected."
+                ),
             )
         ordered = ordered_by_line.get(po_item.id, 0.0)
         received_so_far = already_received.get(po_item.id, 0.0) + pending_in_request.get(po_item.id, 0.0)
@@ -1206,9 +1332,7 @@ def create_grn(req: GRNCreateRequest, db: Session = Depends(get_db), current_use
     po_items = db.query(PurchaseOrderItem).filter(PurchaseOrderItem.po_id == req.po_id).all()
     if po_items:
         received_by_po_item = {pi.id: 0.0 for pi in po_items}
-        grn_items = db.query(GRNItem).join(GoodsReceiptNote).filter(
-            GoodsReceiptNote.po_id == req.po_id
-        ).all()
+        grn_items = _live_grn_items(db, req.po_id)
         for gi in grn_items:
             if gi.po_item_id in received_by_po_item:
                 received_by_po_item[gi.po_item_id] += float(gi.received_qty)
@@ -1266,6 +1390,31 @@ def cancel_grn(grn_id: UUID, db: Session = Depends(get_db), current_user: User =
 
     # Reverse inventory and log reversal transactions
     grn_items = db.query(GRNItem).filter(GRNItem.grn_id == grn.id).all()
+
+    # Taking the receipt back out must not leave less than nothing on site:
+    # if some of it has already been used or moved, it cannot be cancelled.
+    to_reverse: dict = {}
+    for item in grn_items:
+        po_item = db.query(PurchaseOrderItem).filter(PurchaseOrderItem.id == item.po_item_id).first()
+        name = po_item.material_name if po_item else "Unknown"
+        to_reverse[name] = to_reverse.get(name, 0.0) + float(item.received_qty)
+    for name, qty in to_reverse.items():
+        stock_row = db.query(WarehouseInventory).filter(
+            WarehouseInventory.project_id == grn.project_id,
+            WarehouseInventory.material_name == name,
+        ).first()
+        on_hand = float(stock_row.on_hand_qty) if stock_row else 0.0
+        if on_hand < qty - 1e-9:
+            used = qty - max(on_hand, 0.0)
+            unit_txt = f" {stock_row.unit}" if stock_row and stock_row.unit else ""
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{grn.grn_number} cannot be cancelled: {round(used, 4)}{unit_txt} of the {round(qty, 4)}{unit_txt} "
+                    f"of {name} it brought in has already been used or moved out. Only {round(max(on_hand, 0.0), 4)}{unit_txt} is left on site."
+                ),
+            )
+
     for item in grn_items:
         po_item = db.query(PurchaseOrderItem).filter(PurchaseOrderItem.id == item.po_item_id).first()
         mat_name = po_item.material_name if po_item else "Unknown"
@@ -1300,11 +1449,7 @@ def cancel_grn(grn_id: UUID, db: Session = Depends(get_db), current_user: User =
                 .filter(GoodsReceiptNote.po_id == grn.po_id)
                 .all()
             )
-            cancelled_grn_ids = set(
-                row[0] for row in db.query(MaterialTransaction.source_ref_id)
-                .filter(MaterialTransaction.type == "grn_cancellation")
-                .all()
-            )
+            cancelled_grn_ids = set(row[0] for row in _cancelled_grn_ids(db).all())
             cancelled_grn_ids.add(grn.id)
 
             po_items = db.query(PurchaseOrderItem).filter(PurchaseOrderItem.po_id == grn.po_id).all()
@@ -1320,7 +1465,14 @@ def cancel_grn(grn_id: UUID, db: Session = Depends(get_db), current_user: User =
                 some_received = any(
                     received_by_po_item[pi.id] > 0.0 for pi in po_items
                 )
-                po.status = "received" if fully_received else ("partial" if some_received else "approved")
+                # Back to where it stood before any receipt: an approved order
+                # that has been sent, so "Record GRN" is offered again.
+                if fully_received:
+                    po.status = "received"
+                elif some_received:
+                    po.status = "partial"
+                else:
+                    po.status = "sent" if (po.approval_flag or "").lower() == "approved" else "draft"
 
     db.commit()
 
@@ -1400,6 +1552,8 @@ def get_stock(project_id: UUID, db: Session = Depends(get_db), _: None = Depends
     received: dict = {}
     consumed: dict = {}
     adjusted: dict = {}
+    transferred_in: dict = {}
+    sent_out: dict = {}
     txn_cat: dict = {}
     txn_unit: dict = {}
     for t in txns:
@@ -1407,8 +1561,18 @@ def get_stock(project_id: UUID, db: Session = Depends(get_db), _: None = Depends
         txn_cat.setdefault(key, t.category)
         if t.unit:
             txn_unit.setdefault(key, t.unit)
-        if t.type in RECEIVED_TYPES:
+        if t.type == "received" and (t.reason or "").startswith(_TRANSFER_IN_PREFIX):
+            # Material sent here from another site was never ordered here, so
+            # it stays out of the ordered-quantity ceiling below.
+            transferred_in[key] = transferred_in.get(key, 0.0) + float(t.qty)
+        elif t.type in RECEIVED_TYPES:
             received[key] = received.get(key, 0.0) + float(t.qty)
+        elif t.type == "grn_cancellation":
+            # A cancelled receipt carries a negative quantity: it takes the
+            # goods back out of what was received.
+            received[key] = received.get(key, 0.0) + float(t.qty)
+        elif t.type == "transferred":
+            sent_out[key] = sent_out.get(key, 0.0) + float(t.qty)
         elif t.type in CONSUMED_TYPES:
             consumed[key] = consumed.get(key, 0.0) + float(t.qty)
         elif t.type in ADJUSTMENT_TYPES:
@@ -1416,7 +1580,7 @@ def get_stock(project_id: UUID, db: Session = Depends(get_db), _: None = Depends
             # pollute the received/consumed figures the reports read.
             adjusted[key] = adjusted.get(key, 0.0) + float(t.qty)
 
-    names = set(received) | set(consumed) | {i.material_name for i in invs}
+    names = set(received) | set(consumed) | set(sent_out) | set(transferred_in) | {i.material_name for i in invs}
     rows = []
     for name in sorted(names):
         inv = next((i for i in invs if i.material_name == name), None)
@@ -1424,7 +1588,9 @@ def get_stock(project_id: UUID, db: Session = Depends(get_db), _: None = Depends
         ceiling = ordered_totals.get(name)
         if ceiling is not None:
             r = min(r, ceiling)   # never show more received than was ordered
+        r += transferred_in.get(name, 0.0)
         c = consumed.get(name, 0.0)
+        out = sent_out.get(name, 0.0)
         adj = adjusted.get(name, 0.0)
         cat = (inv.category if inv else None) or txn_cat.get(name) or "Uncategorized"
         unit = (inv.unit if inv and inv.unit else None) or txn_unit.get(name)
@@ -1435,8 +1601,9 @@ def get_stock(project_id: UUID, db: Session = Depends(get_db), _: None = Depends
             unit=unit,
             received=round(r, 4),
             consumed=round(c, 4),
+            sent_out=round(out, 4),
             adjusted=round(adj, 4),
-            current_stock=round(r - c + adj, 4),   # NO CLAMP — over-consumption goes negative
+            current_stock=round(r - c - out + adj, 4),   # NO CLAMP — over-consumption goes negative
             reserved=round(float(inv.reserved_qty), 4) if inv else 0.0,
         ))
     rows.sort(key=lambda x: (x.category, x.material_name))
@@ -1451,6 +1618,7 @@ def create_transaction(req: TransactionCreateRequest, db: Session = Depends(get_
         raise HTTPException(status_code=404, detail="Project not found")
     get_company_membership(db, current_user, project.company_id)
     require_permission(db, current_user, project.company_id, "procurement:edit")
+    refuse_on_office(db, req.project_id, _OFFICE_REFUSAL)
 
     if req.type not in RECEIVED_TYPES and req.type not in CONSUMED_TYPES and req.type not in ADJUSTMENT_TYPES:
         raise HTTPException(
@@ -1462,6 +1630,54 @@ def create_transaction(req: TransactionCreateRequest, db: Session = Depends(get_
     # so the audit trail shows a deliberate restatement, not a phantom movement.
     if req.type == "adjustment" and not (req.reason or "").strip():
         raise HTTPException(status_code=422, detail="An inventory adjustment requires a reason describing the correction")
+
+    # A manual movement must be in the unit the stock is kept in. Writing a
+    # different unit over it (bags over tonnes) made the quantity meaningless.
+    inv = db.query(WarehouseInventory).filter(
+        WarehouseInventory.project_id == req.project_id,
+        WarehouseInventory.material_name == req.material_name,
+    ).first()
+    if inv is not None and _units_differ(inv.unit, req.unit):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"'{req.material_name}' is kept in {inv.unit} at this site, but this entry is in {req.unit}. "
+                f"Enter the quantity in {inv.unit}."
+            ),
+        )
+
+    # Transfer to another site: validated before anything is written.
+    dest_project = None
+    if req.to_project_id is not None:
+        if req.type != "transferred":
+            raise HTTPException(status_code=422, detail="A destination site can only be chosen when transferring material.")
+        if req.to_project_id == req.project_id:
+            raise HTTPException(status_code=422, detail="Pick a different site to send the material to.")
+        dest_project = db.query(Project).filter(Project.id == req.to_project_id).first()
+        if not dest_project or dest_project.company_id != project.company_id:
+            raise HTTPException(status_code=404, detail="The site you are sending material to was not found in your company.")
+        refuse_on_office(db, req.to_project_id, _OFFICE_REFUSAL)
+        have = float(inv.on_hand_qty) if inv is not None else 0.0
+        if req.qty > have + 1e-9:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"{project.name} has only {round(have, 4)} {(inv.unit if inv is not None else (req.unit or '')).strip()} "
+                    f"of {req.material_name} to send; you asked for {round(req.qty, 4)}."
+                ),
+            )
+        dest_inv = db.query(WarehouseInventory).filter(
+            WarehouseInventory.project_id == req.to_project_id,
+            WarehouseInventory.material_name == req.material_name,
+        ).first()
+        send_unit = (inv.unit if inv is not None else None) or req.unit
+        if dest_inv is not None and _units_differ(dest_inv.unit, send_unit):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"{dest_project.name} keeps {req.material_name} in {dest_inv.unit}, but it is being sent in {send_unit}."
+                ),
+            )
 
     # Workflow Controls: Material Controls (insufficient-stock restrictions)
     if req.type in CONSUMED_TYPES:
@@ -1487,7 +1703,10 @@ def create_transaction(req: TransactionCreateRequest, db: Session = Depends(get_
         source_ref_id=req.source_ref_id,
         # Adjustments must say why; other movements may carry a note, such as
         # the location or lorry number a usage was booked against.
-        reason=(req.reason or "").strip()[:255] or None,
+        reason=(
+            (f"Transferred to {dest_project.name}" + (f": {req.reason.strip()}" if (req.reason or "").strip() else ""))
+            if dest_project is not None else (req.reason or "").strip()
+        )[:255] or None,
     )
     db.add(txn)
     db.flush()
@@ -1499,14 +1718,8 @@ def create_transaction(req: TransactionCreateRequest, db: Session = Depends(get_
     else:
         delta = -req.qty
 
-    inv = db.query(WarehouseInventory).filter(
-        WarehouseInventory.project_id == req.project_id,
-        WarehouseInventory.material_name == req.material_name,
-    ).first()
     if inv:
         inv.on_hand_qty = float(inv.on_hand_qty) + delta
-        if req.unit:
-            inv.unit = req.unit
     else:
         inv = WarehouseInventory(
             project_id=req.project_id,
@@ -1525,6 +1738,33 @@ def create_transaction(req: TransactionCreateRequest, db: Session = Depends(get_
                 release_reservation(db, req.project_id, req.material_name, abs(req.qty))
         else:
             release_reservation(db, req.project_id, req.material_name, req.qty)
+
+    if dest_project is not None:
+        # The receiving side of the transfer. It is a plain stock receipt at the
+        # other site naming where it came from; only "used" movements count as
+        # consumption cost, so the transfer moves stock without booking a cost.
+        if dest_inv is None:
+            dest_inv = WarehouseInventory(
+                project_id=dest_project.id,
+                material_name=req.material_name,
+                category=inv.category if inv else req.category,
+                on_hand_qty=req.qty,
+                reserved_qty=0.0,
+                unit=send_unit or "nos",
+            )
+            db.add(dest_inv)
+        else:
+            dest_inv.on_hand_qty = float(dest_inv.on_hand_qty) + req.qty
+        db.add(MaterialTransaction(
+            project_id=dest_project.id,
+            material_name=req.material_name,
+            category=dest_inv.category,
+            qty=req.qty,
+            type="received",
+            unit=dest_inv.unit,
+            source_ref_id=txn.id,
+            reason=f"{_TRANSFER_IN_PREFIX}{project.name}"[:255],
+        ))
 
     db.commit()
     db.refresh(txn)
@@ -1602,7 +1842,7 @@ def get_po_pdf(po_id: UUID, db: Session = Depends(get_db), current_user=Depends(
 
     items = db.query(PurchaseOrderItem).filter(PurchaseOrderItem.po_id == po.id).all()
     received_by_po_item = {}
-    grn_items = db.query(GRNItem).join(GoodsReceiptNote).filter(GoodsReceiptNote.po_id == po.id).all()
+    grn_items = _live_grn_items(db, po.id)
     for gi in grn_items:
         received_by_po_item[gi.po_item_id] = received_by_po_item.get(gi.po_item_id, 0.0) + float(gi.received_qty)
 

@@ -194,7 +194,8 @@ def test_po_from_approved_indent_links_caps_and_marks_ordered(db, client, make_t
     # One approval can never fund a second PO.
     r = client.post("/apis/v3/procurement/pos", json=_po_body(comp, project, ind.id), headers=hdr)
     assert r.status_code == 422, r.text
-    assert "ordered" in r.json()["detail"], r.text
+    # An indent may be split across suppliers, but never ordered beyond what it approved.
+    assert "already on other purchase orders" in r.json()["detail"], r.text
 
 
 def test_po_rejected_beyond_indent_quantity_or_nonapproved_indent(db, client, make_tenant, auth_headers):
@@ -232,10 +233,10 @@ def test_unlinked_po_legacy_behaviour_unchanged(db, client, make_tenant, auth_he
 # ─── R2-387: adjustments restate stock without corrupting consumption ─────────
 
 
-def _movement(client, project, hdr, mtype, qty, reason=None, name="ZZ Sand R387"):
+def _movement(client, project, hdr, mtype, qty, reason=None, name="ZZ Sand R387", unit="cft"):
     body = {
         "project_id": str(project.id), "material_name": name,
-        "type": mtype, "qty": qty, "category": "Civil", "unit": "cft",
+        "type": mtype, "qty": qty, "category": "Civil", "unit": unit,
     }
     if reason is not None:
         body["reason"] = reason
@@ -276,8 +277,9 @@ def test_negative_write_off_repairs_stock_and_used_still_rejects_negative_qty(db
     project = _project(db, comp)
     _stock(db, project, "ZZ Phantom R387", -9699.0, unit="tonne")
 
-    # The audit's own -9,699 tonne repair path: one reasoned adjustment.
-    r = _movement(client, project, hdr, "adjustment", 9699, reason="negative-stock repair", name="ZZ Phantom R387")
+    # The audit's own -9,699 tonne repair path: one reasoned adjustment, in the
+    # unit the stock is kept in (a movement in another unit is now refused).
+    r = _movement(client, project, hdr, "adjustment", 9699, reason="negative-stock repair", name="ZZ Phantom R387", unit="tonne")
     assert r.status_code == 201, r.text
     inv = db.query(models.WarehouseInventory).filter(
         models.WarehouseInventory.project_id == project.id,

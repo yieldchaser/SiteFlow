@@ -777,6 +777,7 @@ class PaymentRequestPaymentCreate(BaseModel):
     remarks: Optional[str] = None
     reference_no: Optional[str] = None
     attachment_name: Optional[str] = None
+    account_id: Optional[uuid.UUID] = None
 
 
 @router.get("/accounts/{company_id}", response_model=List[BankAccountResponse])
@@ -1011,7 +1012,10 @@ def get_company_parties(company_id: uuid.UUID, db: Session = Depends(get_db), _:
         pay_net = opening_pay
         recv_net = opening_receive
         if team_ids:
-            bills = db.query(Bill).filter(Bill.party_company_user_id.in_(team_ids)).all()
+            bills = db.query(Bill).filter(
+                Bill.party_company_user_id.in_(team_ids),
+                Bill.status != "Cancelled",
+            ).all()
             for b in bills:
                 delta = float(b.paid_amount or 0.0) - float(b.total_payable or 0.0)
                 # R2-326 + D3: single shared classifier - a bare == "sale"
@@ -1093,7 +1097,8 @@ def _company_party_totals(db: Session, company_id: uuid.UUID) -> dict:
         recv_net = opening_receive
         if team_ids:
             bills = db.query(Bill).filter(
-                Bill.party_company_user_id.in_(team_ids)
+                Bill.party_company_user_id.in_(team_ids),
+                Bill.status != "Cancelled",
             ).all()
             for b in bills:
                 delta = float(b.paid_amount or 0.0) - float(b.total_payable or 0.0)
@@ -1493,6 +1498,29 @@ def create_payment_request(company_id: uuid.UUID, data: PaymentRequestCreate, db
     require_permission(db, current_user, company_id, "finance:edit")
     if data.project_id:
         verify_project_in_company(db, data.project_id, company_id)
+    # The party picker lists Party Library entries, but the request points at a
+    # company_team row (foreign key). Turn a library id into its team row, made
+    # on first use, so the request saves and carries the party's name.
+    if data.party_company_user_id:
+        is_team = db.query(CompanyTeam).filter(
+            CompanyTeam.id == data.party_company_user_id,
+            CompanyTeam.company_id == company_id,
+        ).first()
+        if not is_team:
+            lib = db.query(LibraryParty).filter(
+                LibraryParty.id == data.party_company_user_id,
+                LibraryParty.company_id == company_id,
+            ).first()
+            member = None if lib else db.query(CompanyTeam).filter(
+                CompanyTeam.user_id == data.party_company_user_id,
+                CompanyTeam.company_id == company_id,
+            ).first()
+            if lib:
+                from app.routers.procurement import _company_team_id_for_party
+                data.party_company_user_id = _company_team_id_for_party(db, company_id, lib.id)
+            elif member:
+                # A login user's id: point at their membership row instead.
+                data.party_company_user_id = member.id
     # R2-131: store the counterparty's real name (login user or linked library
     # party), never the requesting login user's name or a bare placeholder.
     party_name = resolve_party_name(db, data.party_company_user_id, fallback="Unknown Party")
@@ -1534,6 +1562,13 @@ def create_payment_request(company_id: uuid.UUID, data: PaymentRequestCreate, db
     return _pr_response(db, new_req, payment_row=None)
 
 
+def _pr_amount_still_due(db: Session, req: PaymentRequest) -> float:
+    """Requested amount less everything already paid, deducted or held as TDS."""
+    rows = db.query(PaymentRequestPayment).filter(PaymentRequestPayment.payment_request_id == req.id).all()
+    covered = sum(float(r.paid_amount or 0.0) + float(r.deduction or 0.0) + float(r.tds or 0.0) for r in rows)
+    return round(max(0.0, float(req.amount or 0.0) - covered), 2)
+
+
 @router.post("/payment-requests/pay/{request_id}", response_model=PaymentRequestResponse)
 def record_payment_request(request_id: uuid.UUID, data: PaymentRequestPaymentCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     req = db.query(PaymentRequest).filter(PaymentRequest.id == request_id).first()
@@ -1543,6 +1578,10 @@ def record_payment_request(request_id: uuid.UUID, data: PaymentRequestPaymentCre
     require_permission(db, current_user, req.company_id, "billing:approve")
     if req.approval_rule_id and req.approval_status != "Approved":
         raise HTTPException(status_code=400, detail="Payment request is pending approval; it cannot be recorded as paid until all required levels have signed off")
+    if req.approval_status == "Rejected" or req.status == "Rejected":
+        raise HTTPException(status_code=400, detail="This payment request was rejected, so no payment can be recorded against it")
+    if req.status == "Paid":
+        raise HTTPException(status_code=400, detail="This payment request is already fully paid")
 
     # R2-381: a recorded payment obeys the same back-dating window as bills.
     enforce_entry_creation_window(db, req.company_id, data.payment_date)
@@ -1558,7 +1597,30 @@ def record_payment_request(request_id: uuid.UUID, data: PaymentRequestPaymentCre
     total_paid = prior_paid + float(data.paid_amount)
     total_deduction = prior_deduction + float(data.deduction)
     total_tds = prior_tds + float(data.tds)
+    # A request can only be paid up to its amount: refuse a payment that would
+    # take paid + deduction + TDS above it, and say what is still due.
+    still_due = _pr_amount_still_due(db, req)
+    this_total = float(data.paid_amount) + float(data.deduction) + float(data.tds)
+    if this_total > still_due + MONEY_EPSILON:
+        raise HTTPException(
+            status_code=400,
+            detail=f"This payment is more than what is still due on the request. Only Rs {still_due:,.2f} is still due, but this entry adds up to Rs {this_total:,.2f}.",
+        )
     balance_due = max(0.0, req.amount - total_paid - total_deduction - total_tds)
+
+    # Money leaves the business, so it must reach the cash or bank balance and
+    # the transactions list the same way a normal outgoing payment does. A bank
+    # account is optional, as on a normal payment; cash never posts to a bank.
+    bank_account = None
+    if data.account_id:
+        if str(data.payment_mode).strip().lower() == "cash":
+            raise HTTPException(status_code=422, detail="A cash payment cannot be taken from a bank account. Pick a bank mode or clear the bank account.")
+        bank_account = db.query(BankAccount).filter(
+            BankAccount.id == data.account_id,
+            BankAccount.company_id == req.company_id,
+        ).first()
+        if not bank_account:
+            raise HTTPException(status_code=404, detail="Bank account not found")
 
     payment = PaymentRequestPayment(
         payment_request_id=req.id,
@@ -1574,6 +1636,36 @@ def record_payment_request(request_id: uuid.UUID, data: PaymentRequestPaymentCre
         attachment_name=data.attachment_name,
     )
     db.add(payment)
+    db.flush()
+
+    # The Payment row carries a reference made from this payment's own id, so it
+    # is unique per company and ties back to it. Like any payment not yet set
+    # against a bill, it is held as an advance to the party (unsettled), so the
+    # party ledger shows it and the party's next bill can be settled against it.
+    note = f"Payment request {req.request_no or ''} to {req.party_name or 'party'}".replace("  ", " ").strip()
+    if data.reference_no:
+        note += f" (ref {data.reference_no})"
+    if data.remarks:
+        note += f": {data.remarks}"
+    db.add(Payment(
+        id=uuid.uuid4(),
+        company_id=req.company_id,
+        project_id=req.project_id,
+        party_company_user_id=req.party_company_user_id,
+        payment_type="out",
+        amount=data.paid_amount,
+        unsettled_amount=data.paid_amount,
+        payment_method=data.payment_mode,
+        reference_number=f"PRPAY-{payment.id.hex[:12].upper()}",
+        description=note,
+        payment_date=data.payment_date,
+        account_id=bank_account.id if bank_account else None,
+        account_name=(bank_account.bank_name if bank_account else None),
+        approval_flag="approved",
+    ))
+    if bank_account:
+        bank_account.balance = float(bank_account.balance or 0.0) - float(data.paid_amount)
+        db.add(bank_account)
 
     # Status reflects the true cumulative balance: only "Paid" once fully settled.
     # Approval is a separate workflow (update_payment_request_status) and is left
@@ -1597,6 +1689,16 @@ def update_payment_request_status(request_id: uuid.UUID, payload: PaymentRequest
 
     rule = db.query(ApprovalRule).filter(ApprovalRule.id == req.approval_rule_id).first() if req.approval_rule_id else None
     action_status = payload.status
+
+    # Paid means money went out: only accept it once the recorded payments
+    # (with any deduction and TDS) cover the requested amount.
+    if str(action_status).strip().lower() == "paid":
+        still_due = _pr_amount_still_due(db, req)
+        if still_due > MONEY_EPSILON:
+            raise HTTPException(
+                status_code=400,
+                detail=f"No payment has been recorded for the full amount yet. Rs {still_due:,.2f} is still due. Use Record Payment to enter the payment instead of marking it paid.",
+            )
 
     if action_status == "Rejected":
         if rule:
@@ -1656,6 +1758,19 @@ def delete_payment_request(request_id: uuid.UUID, db: Session = Depends(get_db),
     require_permission(db, current_user, req.company_id, "data:delete")
     from app.routers.delete_logs import log_deletion
     log_deletion(db, req.company_id, "payment_request", req.id, f"Payment Request: {req.request_no or req.id}", deleted_by=current_user.name)
+    # Its recorded payments also wrote cash/bank payments; take those out too,
+    # giving the money back to the bank account they came from.
+    refs = [
+        f"PRPAY-{r.id.hex[:12].upper()}"
+        for r in db.query(PaymentRequestPayment).filter(PaymentRequestPayment.payment_request_id == req.id).all()
+    ]
+    if refs:
+        for pay in db.query(Payment).filter(Payment.company_id == req.company_id, Payment.reference_number.in_(refs)).all():
+            if pay.account_id and str(pay.payment_method or "").strip().lower() != "cash":
+                acc = db.query(BankAccount).filter(BankAccount.id == pay.account_id, BankAccount.company_id == req.company_id).first()
+                if acc:
+                    acc.balance = float(acc.balance or 0.0) + float(pay.amount or 0.0)
+            db.delete(pay)
     db.delete(req)
     db.commit()
 

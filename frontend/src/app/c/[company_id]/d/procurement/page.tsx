@@ -2,7 +2,7 @@
 import Badge, { type BadgeTone } from "@/components/ui/Badge";
 import UnitInput from "@/components/UnitInput";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useProject } from "@/context/ProjectContext";
@@ -53,7 +53,9 @@ interface PO {
   taxAmount: number;
   totalAmount: number;
   status: "draft" | "approved" | "sent" | "partial" | "received" | "closed" | "cancelled";
-  approvalFlag: "pending" | "approved" | "rejected";
+  // "pending_approval" is a purchase order waiting on an approval rule.
+  approvalFlag: "pending" | "pending_approval" | "approved" | "rejected";
+  indentId?: string | null;
   date: string;
   expectedDeliveryDate?: string | null;
 }
@@ -63,6 +65,7 @@ interface ApiPOItemRow { id: string; material_name: string; unit: string; rate: 
 interface ApiPORow { id: string; po_number: string; vendor_name?: string | null; vendor_id?: string | null; items?: ApiPOItemRow[] }
 
 interface GRNItem {
+  poItemId?: string;
   name: string;
   qty: number;
   unit: string;
@@ -71,6 +74,7 @@ interface GRNItem {
 
 interface GRN {
   id: string;
+  poId?: string;
   grnNumber: string;
   poNumber: string;
   vendor: string;
@@ -282,6 +286,7 @@ export default function ProcurementPage() {
           totalAmount: po.total_amount,
           status: po.status,
           approvalFlag: po.approval_flag,
+          indentId: po.indent_id || null,
           date: po.po_date ? po.po_date.split("T")[0] : "",
           expectedDeliveryDate: po.expected_delivery_date || null,
         }));
@@ -299,6 +304,7 @@ export default function ProcurementPage() {
           const po = poById[String(grn.po_id)];
           return {
           id: grn.id,
+          poId: String(grn.po_id),
           grnNumber: grn.grn_number,
           poNumber: po?.po_number || "",
           vendor: po ? (po.vendor_name || (po.vendor_id ? (vendorById[String(po.vendor_id)] || "") : "")) : "",
@@ -306,7 +312,7 @@ export default function ProcurementPage() {
           receivedBy: grn.received_by ? (teamById[String(grn.received_by)] || "Former member") : "Not recorded",
           items: (grn.items || []).map((item: any) => {
             const poItem = poItemById[String(item.po_item_id)];
-            return { name: poItem?.material_name || "", qty: item.received_qty, unit: poItem?.unit || "", rate: poItem?.rate || 0 };
+            return { poItemId: String(item.po_item_id), name: poItem?.material_name || "", qty: item.received_qty, unit: poItem?.unit || "", rate: poItem?.rate || 0 };
           }),
           isBilled: billedGrnIds.has(String(grn.id)),
           isCancelled: cancelledGrnIds.has(String(grn.id)),
@@ -368,7 +374,6 @@ export default function ProcurementPage() {
   const [newIndentMaterial, setNewIndentMaterial] = useState("");
   const [newIndentQty, setNewIndentQty] = useState(0);
   const [newIndentUnit, setNewIndentUnit] = useState("");
-  const [newIndentSpec, setNewIndentSpec] = useState("");
   const [newIndentRequestedBy, setNewIndentRequestedBy] = useState("");
 
   // New PO form state (Multi-item support with tax and expected delivery date)
@@ -404,28 +409,26 @@ export default function ProcurementPage() {
   const [useMaterialName, setUseMaterialName] = useState("");
   const [useQty, setUseQty] = useState(0);
   const [useSourceRef, setUseSourceRef] = useState("");
+  // Save buttons: a second click while a save is running is ignored. The ref
+  // answers at once, before React has repainted the disabled button.
+  const savingRef = useRef<Record<string, boolean>>({});
+  const [savingIndent, setSavingIndent] = useState(false);
+  const [savingPO, setSavingPO] = useState(false);
+  const [savingGRN, setSavingGRN] = useState(false);
 
   // Add Material Indent Submission
   const handleCreateIndent = async () => {
+    if (savingRef.current.indent) return;
+    if (!newIndentMaterial) {
+      alert("Pick the material that is needed.");
+      return;
+    }
     if (!(newIndentQty > 0)) {
       alert("Enter the quantity needed.");
       return;
     }
-    const requestedName = teamMembers.find(t => t.id === newIndentRequestedBy)?.name || "Site Engineer";
-    const newIndent: Indent = {
-      id: `IND-${Date.now()}`,
-      indentNumber: newIndentNum,
-      items: [{ 
-        name: newIndentMaterial, 
-        qty: newIndentQty, 
-        unit: newIndentUnit, 
-        specOverride: newIndentSpec || undefined,
-      }],
-      status: "pending",
-      requestedBy: requestedName,
-      date: todayLocalISO()
-    };
-
+    savingRef.current.indent = true;
+    setSavingIndent(true);
     try {
       const apiHost = getApiHost();
       const res = await fetch(`${apiHost}/apis/v3/procurement/indents`, {
@@ -434,28 +437,28 @@ export default function ProcurementPage() {
         body: JSON.stringify({
           company_id: companyId,
           project_id: projectId,
-          indent_number: newIndentNum,
+          indent_number: newIndentNum.trim(),
           requested_by: newIndentRequestedBy || null,
           items: [{ material_name: newIndentMaterial, quantity: newIndentQty, unit: newIndentUnit }],
         }),
       });
-      if (res.ok) {
-        const saved = await res.json();
-        newIndent.id = saved.id;
-      } else {
+      if (!res.ok) {
         const err = await readErrorDetail(res);
-        alert(err || 'Action failed');
+        alert(err || "The indent was not saved. Please try again.");
         return;
       }
+      setShowIndentModal(false);
+      setNewIndentNum("");
+      setNewIndentRequestedBy("");
+      // Show what the server saved, not a guess.
+      await fetchProcurementData();
     } catch (err) {
-      console.error("Indent create error, using local only:", err);
+      console.error("Indent create error:", err);
+      alert("The indent was not saved. Check your connection and try again.");
+    } finally {
+      savingRef.current.indent = false;
+      setSavingIndent(false);
     }
-
-    setIndents([newIndent, ...indents]);
-    setShowIndentModal(false);
-    setNewIndentSpec("");
-    setNewIndentNum("");
-    setNewIndentRequestedBy("");
   };
 
   // Approve Indent
@@ -523,9 +526,17 @@ export default function ProcurementPage() {
 
   const openPOFromIndent = (ind: Indent) => {
     setPoIndent(ind);
-    setPoFormItems(ind.items.map(it => ({
+    // An indent can be split between suppliers: offer only what the orders
+    // already raised for it have not covered.
+    const ordered: Record<string, number> = {};
+    pos.filter(p => p.indentId === ind.id && p.status !== "cancelled" && p.approvalFlag !== "rejected")
+      .forEach(p => p.items.forEach(i => { ordered[i.name] = (ordered[i.name] || 0) + Number(i.qty || 0); }));
+    const lines = ind.items
+      .map(it => ({ it, left: Number((it.qty - (ordered[it.name] || 0)).toFixed(4)) }))
+      .filter(x => x.left > 0);
+    setPoFormItems(lines.map(({ it, left }) => ({
       name: it.name,
-      qty: it.qty,
+      qty: left,
       unit: it.unit,
       rate: 0,
       tax_pct: materials.find(m => m.name === it.name)?.gst_rate ?? 18,
@@ -552,35 +563,13 @@ export default function ProcurementPage() {
         : "Pick a material on every line, or remove the empty line.");
       return;
     }
-    let gross = 0;
-    let totalTax = 0;
-    poFormItems.forEach(item => {
-      const lineGross = (item.qty || 0) * (item.rate || 0);
-      const taxRate = typeof item.tax_pct === "number" ? item.tax_pct : 18;
-      const lineTax = lineGross * (taxRate / 100);
-      gross += lineGross;
-      totalTax += lineTax;
-    });
-    const total = gross + totalTax;
-
-    const newPO: PO = {
-      id: `PO-${Date.now()}`,
-      poNumber: newPONum,
-      vendor: vendorOptions.find((v) => v.id === newPOVendor)?.name || "—",
-      items: poFormItems,
-      grossAmount: gross,
-      taxAmount: totalTax,
-      totalAmount: total,
-      status: "draft",
-      approvalFlag: "pending",
-      date: todayLocalISO(),
-      expectedDeliveryDate: newPOExpectedDeliveryDate || null,
-    };
-
+    if (savingRef.current.po) return;
+    savingRef.current.po = true;
+    setSavingPO(true);
     try {
       const apiHost = getApiHost();
       const dupRes = newPONum.trim()
-        ? await fetch(`${apiHost}/apis/v3/procurement/duplicate-po-check?company_id=${companyId}&po_number=${encodeURIComponent(newPONum)}`, { headers: authHeaders() })
+        ? await fetch(`${apiHost}/apis/v3/procurement/duplicate-po-check?company_id=${companyId}&po_number=${encodeURIComponent(newPONum.trim())}`, { headers: authHeaders() })
         : null;
       if (dupRes?.ok) {
         const dupData = await dupRes.json();
@@ -596,7 +585,7 @@ export default function ProcurementPage() {
         body: JSON.stringify({
           company_id: companyId,
           project_id: projectId,
-          po_number: newPONum,
+          po_number: newPONum.trim(),
           po_date: new Date().toISOString(),
           expected_delivery_date: newPOExpectedDeliveryDate ? new Date(newPOExpectedDeliveryDate).toISOString() : null,
           // The picker lists Party Library entries, so send the party id and
@@ -614,28 +603,25 @@ export default function ProcurementPage() {
           indent_id: poIndent?.id || null,
         }),
       });
-      if (res.ok) {
-        const saved = await res.json();
-        newPO.id = saved.id;
-        newPO.poNumber = saved.po_number;
-      } else {
+      if (!res.ok) {
         const err = await readErrorDetail(res);
-        alert(err || 'Action failed');
+        alert(err || "The purchase order was not saved. Please try again.");
         return;
       }
+      closePOModal();
+      setNewPOTerms("");
+      setNewPONum("");
+      setNewPOVendor("");
+      setNewPOExpectedDeliveryDate("");
+      // Show the amounts the server worked out, and the indent's new status.
+      await fetchProcurementData();
     } catch (err) {
-      console.error("PO create error, using local only:", err);
+      console.error("PO create error:", err);
+      alert("The purchase order was not saved. Check your connection and try again.");
+    } finally {
+      savingRef.current.po = false;
+      setSavingPO(false);
     }
-
-    setPos([newPO, ...pos]);
-    if (poIndent) {
-      setIndents(indents.map(i => i.id === poIndent.id ? { ...i, status: "ordered" } : i));
-    }
-    closePOModal();
-    setNewPOTerms("");
-    setNewPONum("");
-    setNewPOVendor("");
-    setNewPOExpectedDeliveryDate("");
   };
 
   // Approve PO
@@ -722,13 +708,29 @@ export default function ProcurementPage() {
   };
 
   // Initialize GRN items
+  // Quantity already received per PO line, from receipts that are not cancelled.
+  const receivedOnLiveGrns = (po: PO): Record<string, number> => {
+    const out: Record<string, number> = {};
+    grns
+      .filter((g) => g.poId === po.id && !g.isCancelled)
+      .forEach((g) => g.items.forEach((i) => {
+        if (i.poItemId) out[i.poItemId] = (out[i.poItemId] || 0) + Number(i.qty || 0);
+      }));
+    return out;
+  };
+  const remainingFor = (po: PO, item: POItem, received: Record<string, number>) =>
+    Math.max(Number((item.qty - (item.id ? received[item.id] || 0 : 0)).toFixed(4)), 0);
+
   const handleOpenGRNModal = (po: PO) => {
     setSelectedPOForGRN(po);
     const checks: Record<string, boolean> = {};
     const qtys: Record<string, string> = {};
+    const received = receivedOnLiveGrns(po);
     po.items.forEach((item, idx) => {
-      checks[idx.toString()] = true;
-      qtys[idx.toString()] = item.qty.toString();
+      // Offer what is still to come, not the full order again.
+      const left = remainingFor(po, item, received);
+      checks[idx.toString()] = left > 0;
+      qtys[idx.toString()] = left.toString();
     });
     setGrnItemsChecked(checks);
     setGrnReceivedQtys(qtys);
@@ -739,6 +741,7 @@ export default function ProcurementPage() {
   const handleCreateGRN = async () => {
     if (!selectedPOForGRN) return;
     
+    if (savingRef.current.grn) return;
     const receivedItems = selectedPOForGRN.items
       .map((item, idx) => ({
         id: item.id,
@@ -747,14 +750,19 @@ export default function ProcurementPage() {
         unit: item.unit,
         rate: item.rate
       }))
-      .filter((_, idx) => grnItemsChecked[idx.toString()]);
+      .filter((item, idx) => grnItemsChecked[idx.toString()] && item.qty > 0);
 
-    if (receivedItems.length === 0) return;
+    if (receivedItems.length === 0) {
+      alert("Enter the quantity received for at least one item.");
+      return;
+    }
     if (receivedItems.some((item) => !item.id)) {
       alert("Some PO items are missing references; GRN not submitted");
       return;
     }
 
+    savingRef.current.grn = true;
+    setSavingGRN(true);
     try {
       const apiHost = getApiHost();
       const res = await fetch(`${apiHost}/apis/v3/procurement/grns`, {
@@ -779,6 +787,9 @@ export default function ProcurementPage() {
       console.error("GRN create error:", err);
       alert("Failed to record GRN. Check your connection.");
       return;
+    } finally {
+      savingRef.current.grn = false;
+      setSavingGRN(false);
     }
 
     setShowGRNModal(false);
@@ -1040,7 +1051,9 @@ export default function ProcurementPage() {
                           {ind.status === "approved" && (!ind.projectId || ind.projectId === projectId) && (
                             <button onClick={() => openPOFromIndent(ind)} className="px-3 py-1 bg-primary/10 text-primary border border-primary/20 rounded font-bold hover:bg-primary/20">Raise PO</button>
                           )}
-                          <button onClick={() => handleCancelIndent(ind.id)} className="px-3 py-1 bg-danger/10 text-danger border border-danger/20 rounded font-bold hover:bg-danger/20">Cancel Indent</button>
+                          {ind.status === "approved" && (
+                            <button onClick={() => handleCancelIndent(ind.id)} className="px-3 py-1 bg-danger/10 text-danger border border-danger/20 rounded font-bold hover:bg-danger/20">Cancel Indent</button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -1138,7 +1151,7 @@ export default function ProcurementPage() {
                                 >
                                   PDF
                                 </button>
-                                {po.approvalFlag === "pending" && po.status !== "cancelled" && po.status !== "closed" && (
+                                {(po.approvalFlag === "pending" || po.approvalFlag === "pending_approval") && po.status !== "cancelled" && po.status !== "closed" && (
                                     <>
                                       <button
                                         onClick={() => handleApprovePO(po.id)}
@@ -1463,7 +1476,7 @@ export default function ProcurementPage() {
             <div className="space-y-3">
               <div className="space-y-1">
                 <label className="text-muted">Indent Number</label>
-                <input type="text" value={newIndentNum} onChange={(e) => setNewIndentNum(e.target.value)} required className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground" />
+                <input type="text" value={newIndentNum} onChange={(e) => setNewIndentNum(e.target.value)} className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground" placeholder="Leave blank for the next number" />
               </div>
 
               <div className="space-y-1">
@@ -1511,16 +1524,11 @@ export default function ProcurementPage() {
                 </div>
               </div>
 
-              {/* Item-level Spec override (Screen 5761-5762) */}
-              <div className="space-y-1">
-                <label className="text-muted">Line-Item Custom Specification Override</label>
-                <input type="text" value={newIndentSpec} onChange={(e) => setNewIndentSpec(e.target.value)} className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground" placeholder="Grade 53 OPC Cement, Fe 550D Rebars..." />
-              </div>
             </div>
 
             <div className="flex gap-2 justify-end border-t border-border-custom pt-4">
               <button onClick={() => setShowIndentModal(false)} className="px-4 py-2 bg-elevated text-muted hover:text-foreground rounded-md">Cancel</button>
-              <button onClick={handleCreateIndent} className="px-5 py-2.5 bg-primary text-white font-bold rounded-md">Submit Indent</button>
+              <button onClick={handleCreateIndent} disabled={savingIndent} className="px-5 py-2.5 bg-primary text-white font-bold rounded-md disabled:opacity-50">{savingIndent ? "Saving..." : "Submit Indent"}</button>
             </div>
           </div>
         </div>
@@ -1559,16 +1567,28 @@ export default function ProcurementPage() {
                 <span className="text-muted font-bold block uppercase tracking-wider text-[10px]">Select Delivered PO Items</span>
                 {selectedPOForGRN.items.map((item, idx) => {
                   const idxStr = idx.toString();
+                  const receivedMap = receivedOnLiveGrns(selectedPOForGRN);
+                  const receivedSoFar = item.id ? receivedMap[item.id] || 0 : 0;
+                  const remaining = remainingFor(selectedPOForGRN, item, receivedMap);
+                  const done = remaining <= 0;
                   return (
                     <div key={idx} className="p-3 bg-input border border-border-custom rounded-md flex items-center justify-between gap-4">
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={grnItemsChecked[idxStr] || false}
-                          onChange={(e) => setGrnItemsChecked({ ...grnItemsChecked, [idxStr]: e.target.checked })}
-                          className="accent-primary h-4 w-4 rounded cursor-pointer"
-                        />
-                        <span className="text-foreground font-bold">{item.name}</span>
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={grnItemsChecked[idxStr] || false}
+                            disabled={done}
+                            onChange={(e) => setGrnItemsChecked({ ...grnItemsChecked, [idxStr]: e.target.checked })}
+                            className="accent-primary h-4 w-4 rounded cursor-pointer disabled:opacity-50"
+                          />
+                          <span className="text-foreground font-bold">{item.name}</span>
+                        </div>
+                        <div className="text-[10px] text-muted mt-1 ml-6">
+                          {done
+                            ? `Done: all ${fmtQty(item.qty)} ${item.unit} received`
+                            : `Ordered ${fmtQty(item.qty)} · Received ${fmtQty(receivedSoFar)} · Remaining ${fmtQty(remaining)} ${item.unit}`}
+                        </div>
                       </div>
                       <div className="flex items-center gap-2">
                         <span className="text-muted">Rec Qty:</span>
@@ -1576,7 +1596,9 @@ export default function ProcurementPage() {
                           type="number"
                           value={grnReceivedQtys[idxStr] || "0"}
                           onChange={(e) => setGrnReceivedQtys({ ...grnReceivedQtys, [idxStr]: e.target.value })}
-                          disabled={!grnItemsChecked[idxStr]}
+                          disabled={!grnItemsChecked[idxStr] || done}
+                          min="0"
+                          max={remaining}
                           className="bg-elevated border border-border-custom rounded px-2 py-1 text-foreground w-20 text-center font-bold disabled:opacity-50"
                         />
                         <span className="text-muted">{item.unit}</span>
@@ -1593,7 +1615,7 @@ export default function ProcurementPage() {
 
             <div className="flex gap-2 justify-end border-t border-border-custom pt-4">
               <button onClick={() => { setShowGRNModal(false); setSelectedPOForGRN(null); }} className="px-4 py-2 bg-elevated text-muted hover:text-foreground rounded-md">Cancel</button>
-              <button onClick={handleCreateGRN} className="px-5 py-2.5 bg-primary text-white font-bold rounded-md">Record GRN Items</button>
+              <button onClick={handleCreateGRN} disabled={savingGRN} className="px-5 py-2.5 bg-primary text-white font-bold rounded-md disabled:opacity-50">{savingGRN ? "Saving..." : "Record GRN Items"}</button>
             </div>
           </div>
         </div>
@@ -1648,7 +1670,7 @@ export default function ProcurementPage() {
             <div className="flex justify-between items-center border-b border-border-custom pb-2">
               <div>
                 <h3 className="text-xs font-extrabold text-foreground">Create Purchase Order (PO)</h3>
-                <p className="text-[10px] text-muted mt-0.5">{poIndent ? `For indent ${poIndent.indentNumber}. Quantities cannot go above what was approved.` : "Procurement order with line-item tax and vendor promised delivery date"}</p>
+                <p className="text-[10px] text-muted mt-0.5">{poIndent ? `For indent ${poIndent.indentNumber}. Quantities cannot go above what is still left to order on it.` : "Procurement order with line-item tax and vendor promised delivery date"}</p>
               </div>
               <button onClick={closePOModal} className="text-muted hover:text-foreground cursor-pointer"><Icon name="close" className="w-5 h-5" /></button>
             </div>
@@ -1657,7 +1679,7 @@ export default function ProcurementPage() {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                 <div className="space-y-1">
                   <label className="text-muted font-bold">PO Number</label>
-                  <input type="text" value={newPONum} onChange={(e) => setNewPONum(e.target.value)} required className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground" placeholder="Leave blank for the next number" />
+                  <input type="text" value={newPONum} onChange={(e) => setNewPONum(e.target.value)} className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground" placeholder="Leave blank for the next number" />
                 </div>
                 <div className="space-y-1">
                   <label className="text-muted font-bold">Expected Delivery Date</label>
@@ -1807,7 +1829,7 @@ export default function ProcurementPage() {
 
             <div className="flex gap-2 justify-end border-t border-border-custom pt-4">
               <button onClick={closePOModal} className="px-4 py-2 bg-elevated text-muted hover:text-foreground rounded-md">Cancel</button>
-              <button onClick={handleCreatePO} className="px-5 py-2.5 bg-primary text-white font-bold rounded-md">Save PO Draft</button>
+              <button onClick={handleCreatePO} disabled={savingPO} className="px-5 py-2.5 bg-primary text-white font-bold rounded-md disabled:opacity-50">{savingPO ? "Saving..." : "Save PO Draft"}</button>
             </div>
           </div>
         </div>

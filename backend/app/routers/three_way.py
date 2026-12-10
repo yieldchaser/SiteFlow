@@ -175,7 +175,17 @@ def create_match(payload: ThreeWayMatchCreate, db: Session = Depends(get_db), cu
     prior_rows = (
         db.query(GRNItem.po_item_id, func.sum(GRNItem.received_qty))
         .join(GoodsReceiptNote, GoodsReceiptNote.id == GRNItem.grn_id)
-        .filter(GoodsReceiptNote.po_id == po_id, GoodsReceiptNote.id != grn_id)
+        .filter(
+            GoodsReceiptNote.po_id == po_id,
+            GoodsReceiptNote.id != grn_id,
+            # A cancelled receipt no longer counts toward what was received.
+            GoodsReceiptNote.id.notin_(
+                db.query(MaterialTransaction.source_ref_id).filter(
+                    MaterialTransaction.type == "grn_cancellation",
+                    MaterialTransaction.source_ref_id.isnot(None),
+                )
+            ),
+        )
         .group_by(GRNItem.po_item_id)
         .all()
     )

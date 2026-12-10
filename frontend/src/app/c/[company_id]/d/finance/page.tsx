@@ -141,6 +141,13 @@ function fyStartIso(): string {
   return `${y}-04-01`;
 }
 
+// What is still to pay on a payment request: the latest payment's balance,
+// or the full amount before any payment. A second part payment starts here.
+const prStillDue = (pr: { amount?: number | string | null; payment?: { balance_due?: number | string | null } | null } | null): number => {
+  const due = pr?.payment?.balance_due;
+  return due != null && due !== "" && !isNaN(Number(due)) ? Math.max(0, Number(due)) : Number(pr?.amount) || 0;
+};
+
 export default function FinancePage() {
   const router = useRouter();
   const params = useParams();
@@ -236,7 +243,7 @@ export default function FinancePage() {
   const [prType, setPrType] = useState<any>(null);
   const [selectedPR, setSelectedPR] = useState<any>(null);
   const [showRecordPaymentModal, setShowRecordPaymentModal] = useState(false);
-  const [prPayment, setPrPayment] = useState({ date: "", mode: "Cash", paidAmount: "", deduction: "0", tds: "0", remarks: "", referenceNo: "", attachmentName: "" });
+  const [prPayment, setPrPayment] = useState({ date: "", mode: "Cash", paidAmount: "", deduction: "0", tds: "0", remarks: "", referenceNo: "", attachmentName: "", accountId: "" });
   const [usersList, setUsersList] = useState<any[]>([]);
   // Real references for the "Advance against ..." request types, so the ref is a
   // link to a document rather than a typed string nobody can resolve later.
@@ -3359,31 +3366,9 @@ export default function FinancePage() {
                   disabled={selectedPR.status === "Paid"}
                   className="flex-1 py-2.5 bg-primary text-white font-bold rounded-lg hover:bg-primary/95 text-xs transition-all disabled:opacity-40"
                 >Request Approval</button>
-                <button
-                  onClick={async () => {
-                    try {
-                      const res = await fetch(`${getApiHost()}/apis/v3/finance/payment-requests/approve/${selectedPR.id}`, {
-                        method: "PUT", headers: { "Content-Type": "application/json", ...(authHeaders() || {}) },
-                        body: JSON.stringify({ status: "Paid" }),
-                      });
-                      if (res.ok) {
-                        const u = await res.json();
-                        setSelectedPR(u);
-                        setPaymentRequests(paymentRequests.map(p => p.id === u.id ? u : p));
-                      } else {
-                        const err = await res.json().catch(() => ({}));
-                        alert(detailToMessage(err.detail, "Failed to mark payment request as paid"));
-                      }
-                    } catch (e: any) {
-                      alert(e?.message || "Network error marking payment request as paid");
-                    }
-                  }}
-                  disabled={selectedPR.status === "Paid"}
-                  className="flex-1 py-2.5 bg-success text-white font-bold rounded-lg hover:bg-success text-xs transition-all disabled:opacity-40"
-                >Mark as Paid</button>
               </div>
               <button
-                onClick={() => { setPrPayment({ date: todayLocalISO(), mode: "Cash", paidAmount: String(selectedPR.amount || ""), deduction: "0", tds: "0", remarks: "", referenceNo: "", attachmentName: "" }); setShowRecordPaymentModal(true); }}
+                onClick={() => { setPrPayment({ date: todayLocalISO(), mode: "Cash", paidAmount: String(prStillDue(selectedPR) || ""), deduction: "0", tds: "0", remarks: "", referenceNo: "", attachmentName: "", accountId: "" }); setShowRecordPaymentModal(true); }}
                 disabled={selectedPR.status === "Paid"}
                 className="w-full py-2.5 bg-elevated text-foreground font-bold rounded-lg hover:bg-elevated text-xs transition-all disabled:opacity-40"
               >Record Payment</button>
@@ -3415,7 +3400,7 @@ export default function FinancePage() {
                 <div>
                   <label className="text-[10px] text-muted uppercase font-bold block mb-1">Payment Mode*</label>
                   <select value={prPayment.mode}
-                    onChange={e => setPrPayment({ ...prPayment, mode: e.target.value })}
+                    onChange={e => setPrPayment({ ...prPayment, mode: e.target.value, accountId: e.target.value === "Cash" ? "" : prPayment.accountId })}
                     className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground focus:outline-none focus:border-primary text-xs">
                     <option value="Cash">Cash</option>
                     <option value="Bank">Bank</option>
@@ -3450,10 +3435,24 @@ export default function FinancePage() {
                 <div>
                   <label className="text-[10px] text-muted uppercase font-bold block mb-1">Balance Due (₹)</label>
                   <input type="text" readOnly
-                    value={Math.max(0, (selectedPR.amount || 0) - (parseFloat(prPayment.paidAmount) || 0) - (parseFloat(prPayment.deduction) || 0) - (parseFloat(prPayment.tds) || 0)).toLocaleString("en-IN")}
+                    value={Math.max(0, prStillDue(selectedPR) - (parseFloat(prPayment.paidAmount) || 0) - (parseFloat(prPayment.deduction) || 0) - (parseFloat(prPayment.tds) || 0)).toLocaleString("en-IN")}
                     className="w-full bg-background/50 border border-border-custom rounded-lg px-3 py-2 text-muted focus:outline-none text-xs font-sans" />
                 </div>
               </div>
+
+              {prPayment.mode !== "Cash" && bankAccounts.length > 0 && (
+                <div>
+                  <label className="text-[10px] text-muted uppercase font-bold block mb-1">Paid from bank account</label>
+                  <select value={prPayment.accountId}
+                    onChange={e => setPrPayment({ ...prPayment, accountId: e.target.value })}
+                    className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground focus:outline-none focus:border-primary text-xs">
+                    <option value="">Not linked to a bank account</option>
+                    {bankAccounts.map((b: any) => (
+                      <option key={b.id} value={b.id}>{b.bank_name} - {b.account_number}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <div>
                 <label className="text-[10px] text-muted uppercase font-bold block mb-1">Reference No.</label>
@@ -3493,6 +3492,7 @@ export default function FinancePage() {
                           remarks: prPayment.remarks,
                           reference_no: prPayment.referenceNo,
                           attachment_name: prPayment.attachmentName,
+                          account_id: prPayment.mode !== "Cash" && prPayment.accountId ? prPayment.accountId : null,
                         }),
                       });
                       if (res.ok) {

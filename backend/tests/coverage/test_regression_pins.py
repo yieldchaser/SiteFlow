@@ -818,8 +818,9 @@ def test_pin_R2_103_finance_sf_prefix_only():
 def test_pin_R2_124_equipment_empty_states():
     d = _read_frontend("src/app/c/[company_id]/d/equipment/page.tsx")
     p = _read_frontend("src/app/c/[company_id]/p/[project_id]/equipment/page.tsx")
-    for src in (d, p):
-        assert "No equipment yet" in src, "R2-124 equipment empty state regressed"
+    # Wording changed with the rig rebuild (Dec 2026); the empty states remain.
+    assert "No machines yet" in d, "R2-124 equipment empty state regressed"
+    assert "No machines at this site" in p, "R2-124 equipment empty state regressed"
 
 
 def test_pin_R2_208_safety_attendee_count_guard():

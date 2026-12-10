@@ -1148,6 +1148,8 @@ class Equipment(Base):
     # Company assets (laptops, phones, vehicles): who holds it and its serial.
     serial_number = Column(String(100), nullable=True)
     assigned_to = Column(String(255), nullable=True)
+    # Photo of the machine, a path in the company-files storage bucket.
+    photo_path = Column(String(500), nullable=True)
     created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False)
 
@@ -1168,6 +1170,30 @@ class EquipmentDeployment(Base):
     start_meter = Column(Numeric(12, 2), nullable=True)
     end_meter = Column(Numeric(12, 2), nullable=True)
     remarks = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
+
+
+class EquipmentDailyLog(Base):
+    """Machine log book: one line per machine per day, as the operator writes it.
+
+    A site's machine cost is these hours times the machine's rate. Without a
+    daily log the cost only appeared when the machine left the site.
+    """
+    __tablename__ = "equipment_daily_logs"
+    __table_args__ = (
+        UniqueConstraint("equipment_id", "log_date", name="uq_equipment_daily_logs_machine_day"),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False)
+    equipment_id = Column(UUID(as_uuid=True), ForeignKey("equipment.id", ondelete="CASCADE"), nullable=False)
+    deployment_id = Column(UUID(as_uuid=True), ForeignKey("equipment_deployments.id", ondelete="SET NULL"), nullable=True)
+    project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    log_date = Column(Date, nullable=False)
+    hours_worked = Column(Numeric(6, 2), default=0, nullable=False)
+    meter_reading = Column(Numeric(12, 2), nullable=True)
+    work_status = Column(String(20), default="worked", nullable=False)  # worked, idle, breakdown
+    remarks = Column(Text, nullable=True)
+    created_by = Column(String(255), nullable=True)
     created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
 
 

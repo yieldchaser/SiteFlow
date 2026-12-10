@@ -54,6 +54,11 @@ def test_c5_procurement_grn_vendor_performance_failure_logged_not_swallowed(clie
         approval_flag="approved",
     )
     db.add(po)
+    # A receipt must receive something (an empty GRN is refused), so the PO has one line.
+    po_item = models.PurchaseOrderItem(
+        id=uuid.uuid4(), po_id=po.id, material_name="C5 Cement", quantity=10, unit="Bag", rate=100, tax_pct=0,
+    )
+    db.add(po_item)
     db.commit()
 
     with patch("app.routers.procurement.logger.exception") as mock_log:
@@ -67,7 +72,7 @@ def test_c5_procurement_grn_vendor_performance_failure_logged_not_swallowed(clie
                     "po_id": str(po.id),
                     "grn_number": f"GRN-C5-{_SUFFIX}",
                     "received_date": datetime.now(timezone.utc).isoformat(),
-                    "items": [],
+                    "items": [{"po_item_id": str(po_item.id), "received_qty": 10}],
                 },
             )
             assert res.status_code == 201, res.text

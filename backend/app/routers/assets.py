@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 from app.database import get_db
 from app.auth import get_current_user, verify_company_access, get_company_membership, require_permission
-from app.models import AssetDepreciationSchedule, AssetDepreciationEntry, Equipment, User
+from app.models import AssetDepreciationSchedule, AssetDepreciationEntry, Equipment, Project, User
 from app.routers.delete_logs import log_deletion
 from decimal import Decimal
 
@@ -80,6 +80,9 @@ class DepreciationEntryResponse(BaseModel):
 @router.post("/schedules", response_model=DepreciationScheduleResponse, status_code=status.HTTP_201_CREATED)
 def create_schedule(payload: DepreciationScheduleCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     require_permission(db, current_user, payload.company_id, "finance:edit")
+    # The asset must be one of this company's own machines or assets.
+    if not db.query(Equipment.id).filter(Equipment.id == payload.asset_id, Equipment.company_id == payload.company_id).first():
+        raise HTTPException(status_code=404, detail="Asset not found")
     if payload.method == "straight_line":
         max_pct = 100.0 / payload.useful_life_years
         if payload.salvage_value == 0 and round(payload.depreciation_pct, 2) != round(max_pct, 2):
@@ -120,6 +123,10 @@ def create_entry(payload: DepreciationEntryCreate, db: Session = Depends(get_db)
     ).first()
     if not schedule:
         raise HTTPException(status_code=404, detail="Schedule not found")
+    if payload.project_id is not None and not db.query(Project.id).filter(
+        Project.id == payload.project_id, Project.company_id == payload.company_id
+    ).first():
+        raise HTTPException(status_code=404, detail="Project not found")
     prior = (
         db.query(AssetDepreciationEntry)
         .filter(

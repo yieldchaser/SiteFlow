@@ -29,6 +29,18 @@ def _boot():
     # once for the whole session.
     with TestClient(app) as c:
         yield c
+    # Each run made its own database file in the temp folder; remove it so
+    # repeated runs do not fill the disk (hundreds were left behind before).
+    try:
+        from app.database import engine
+        engine.dispose()
+    except Exception:
+        pass
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        try:
+            os.remove(_DB_PATH + suffix)
+        except OSError:
+            pass
 
 
 @pytest.fixture()

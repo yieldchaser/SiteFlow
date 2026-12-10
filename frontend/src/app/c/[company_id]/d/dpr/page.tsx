@@ -56,6 +56,26 @@ interface DPRSummary {
   materials_used_today?: number;
 }
 
+// A line of the machine log book (Equipment page), shown on that day's report.
+interface MachineDay {
+  id: string;
+  equipment_name?: string;
+  equipment_code?: string;
+  project_id: string;
+  log_date: string;
+  hours_worked: number;
+  work_status: string;
+  remarks?: string | null;
+  diesel_litres?: number;
+}
+
+// The calendar day of a report as the site sees it (local time), YYYY-MM-DD.
+const localDay = (iso: string) => {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
 interface DPRLog {
   id: string;
   dpr_date: string;
@@ -366,6 +386,35 @@ export default function DPRPage() {
     }
   };
 
+  // Machines that worked on each site and day, from the machine log book.
+  const [machineDays, setMachineDays] = useState<MachineDay[]>([]);
+  useEffect(() => {
+    // With no reports there is nothing to show machines against.
+    if (!companyId || logs.length === 0) return;
+    const days = logs.map((l) => localDay(l.dpr_date)).sort();
+    const qs = new URLSearchParams({ date_from: days[0], date_to: days[days.length - 1] });
+    if (!viewAll && projectId) qs.set("project_id", projectId);
+    let cancelled = false;
+    fetch(`${getApiHost()}/apis/v3/equipment/${companyId}/daily-logs?${qs}`, { headers: authHeaders() })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((rows: MachineDay[]) => { if (!cancelled) setMachineDays(Array.isArray(rows) ? rows : []); })
+      .catch(() => { if (!cancelled) setMachineDays([]); });
+    return () => { cancelled = true; };
+  }, [companyId, projectId, viewAll, logs]);
+  // A site files one report per activity; its machines are shown once, on
+  // the first report of that site and day.
+  const machinesShownOn = new Map<string, string>();
+  for (const l of logs) {
+    const key = `${l.project_id || projectId}|${localDay(l.dpr_date)}`;
+    if (!machinesShownOn.has(key)) machinesShownOn.set(key, l.id);
+  }
+  const machinesFor = (log: DPRLog) => {
+    const key = `${log.project_id || projectId}|${localDay(log.dpr_date)}`;
+    if (machinesShownOn.get(key) !== log.id) return [];
+    return machineDays.filter((m) => `${m.project_id}|${m.log_date}` === key);
+  };
+  const machineWord: Record<string, string> = { worked: "worked", idle: "idle", breakdown: "breakdown" };
+
   // Every report of the most recent day: a site files one per activity.
   const latestDayLogs = logs.length > 0 ? logs.filter((l) => l.dpr_date.slice(0, 10) === logs[0].dpr_date.slice(0, 10)) : [];
   const latestDayWorkers = latestDayLogs.reduce((s, l) => s + (Number(l.workers_deployed) || 0), 0);
@@ -569,6 +618,20 @@ export default function DPRPage() {
                           {log.materials_consumed.map((m, mi) => (
                             <span key={mi} className="px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20 text-[10px] font-bold">
                               {fmtQty(m.quantity)} {m.unit} {m.material_name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {machinesFor(log).length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {machinesFor(log).map((m) => (
+                            <span
+                              key={m.id}
+                              title={m.remarks || undefined}
+                              className={`px-2 py-0.5 rounded border text-[10px] font-bold ${m.work_status === "breakdown" ? "bg-danger/10 text-danger border-danger/20" : "bg-elevated text-foreground border-border-custom"}`}
+                            >
+                              {m.equipment_name}{m.equipment_code ? ` (${m.equipment_code})` : ""}: {m.work_status === "worked" ? `${fmtQty(m.hours_worked)} h` : machineWord[m.work_status] || m.work_status}
+                              {m.diesel_litres ? ` · ${fmtQty(m.diesel_litres)} L diesel` : ""}
                             </span>
                           ))}
                         </div>

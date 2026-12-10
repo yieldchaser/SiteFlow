@@ -5,6 +5,7 @@ import UnitInput from "@/components/UnitInput";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
 import { getApi, authHeaders } from "@/lib/siteflow";
+import { useProject } from "@/context/ProjectContext";
 import PageShell from "@/components/layout/PageShell";
 import PageHeader from "@/components/PageHeader";
 import { TableSkeleton } from "@/components/ui/Skeleton";
@@ -19,6 +20,7 @@ type StockRow = {
   unit: string | null;
   received: number;
   consumed: number;
+  sent_out?: number; // sent to another site: out of stock here, not used here
   adjusted?: number; // net stock corrections (R2-387)
   current_stock: number; // Received - Consumed + Adjusted ; can be negative
   reserved: number;
@@ -47,7 +49,14 @@ export default function MaterialTab() {
   const [error, setError] = useState<string | null>(null);
 
   // movement modal
-  const [modalType, setModalType] = useState<null | "received" | "used">(null);
+  const [modalType, setModalType] = useState<null | "received" | "used" | "transferred">(null);
+  // Transfer: the other site that receives the material.
+  const [destProjectId, setDestProjectId] = useState("");
+  const { projects } = useProject();
+  const otherSites = useMemo(
+    () => projects.filter((p) => p.id && p.id !== projectId && !p.is_office),
+    [projects, projectId],
+  );
   const [matName, setMatName] = useState("");
   const [cat, setCat] = useState("Uncategorized");
   const [qty, setQty] = useState("");
@@ -128,6 +137,11 @@ export default function MaterialTab() {
       setError("Enter a material name and a quantity greater than 0");
       return;
     }
+    if (modalType === "transferred" && !destProjectId) {
+      setError("Pick the site the material is going to");
+      return;
+    }
+    if (saving) return;
     setSaving(true);
     setError(null);
     try {
@@ -141,13 +155,21 @@ export default function MaterialTab() {
           type: modalType,
           category: cat,
           unit: unit.trim() || null,
+          ...(modalType === "transferred" ? { to_project_id: destProjectId } : {}),
         }),
       });
       if (!res.ok) {
-        const t = await res.text();
-        throw new Error(t || `Error ${res.status}`);
+        let msg = "";
+        try {
+          const body = await res.json();
+          msg = typeof body?.detail === "string" ? body.detail : "";
+        } catch {
+          /* fall through to the generic message */
+        }
+        throw new Error(msg || `The movement was not saved (error ${res.status})`);
       }
       setModalType(null);
+      setDestProjectId("");
       setMatName("");
       setQty("");
       setUnit("");
@@ -177,6 +199,7 @@ export default function MaterialTab() {
 
   const closeModal = () => {
     setModalType(null);
+    setDestProjectId("");
     setMatName("");
     setQty("");
     setUnit("");
@@ -190,11 +213,17 @@ export default function MaterialTab() {
         title="Material Stock"
         subtitle={
           <span>
-            Current Stock = <span className="text-primary font-semibold">Received − Consumed + Adjusted</span>
+            Current Stock = <span className="text-primary font-semibold">Received − Consumed − Sent + Adjusted</span>
           </span>
         }
       >
         <div className="flex items-center gap-2">
+          <button
+            onClick={() => setModalType("transferred")}
+            className="px-3.5 py-1.5 bg-elevated border border-border-custom text-foreground text-xs font-bold rounded-lg hover:opacity-90 transition-all cursor-pointer"
+          >
+            ⇄ Transfer
+          </button>
           <button
             onClick={() => setModalType("used")}
             className="px-3.5 py-1.5 bg-danger/90 text-white text-xs font-bold rounded-lg hover:opacity-90 transition-all cursor-pointer"
@@ -262,6 +291,7 @@ export default function MaterialTab() {
                       <th className="py-2.5 px-2 text-center">Unit</th>
                       <th className="py-2.5 px-2 text-right">Received</th>
                       <th className="py-2.5 px-2 text-right">Consumed</th>
+                      <th className="py-2.5 px-2 text-right">Sent to other sites</th>
                       <th className="py-2.5 px-2 text-right">Current Stock</th>
                       <th className="py-2.5 px-4">Category</th>
                     </tr>
@@ -283,6 +313,9 @@ export default function MaterialTab() {
                           </td>
                           <td className="py-2.5 px-2 text-right font-sans text-warning">
                             {num(r.consumed)}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-sans text-muted">
+                            {r.sent_out ? num(r.sent_out) : "—"}
                           </td>
                           <td className="py-2.5 px-2 text-right font-sans font-semibold">
                             <span className={neg ? "text-danger" : zero ? "text-muted" : "text-foreground"}>
@@ -326,7 +359,7 @@ export default function MaterialTab() {
           <div className="max-h-[calc(100dvh-2rem)] overflow-y-auto w-full max-w-md rounded-lg border border-border-custom bg-card p-6">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-lg font-semibold text-foreground">
-                {modalType === "received" ? "Receive Material" : "Issue Material"}
+                {modalType === "received" ? "Receive Material" : modalType === "transferred" ? "Transfer Material to Another Site" : "Issue Material"}
               </h3>
               <button onClick={closeModal} className="text-muted hover:text-foreground cursor-pointer">
                 <Icon name="close" className="w-5 h-5" />
@@ -335,13 +368,43 @@ export default function MaterialTab() {
             <form onSubmit={submitMovement} className="space-y-4">
               <div>
                 <label className="text-xs font-medium text-muted">Material Name</label>
-                <input
-                  autoFocus
-                  value={matName}
-                  onChange={(e) => setMatName(e.target.value)}
-                  placeholder="e.g. Cement OPC 53"
-                  className="mt-1 w-full bg-input border border-border-custom rounded-lg px-3 py-2 text-sm text-foreground placeholder-muted"
-                />
+                {modalType === "received" ? (
+                  <input
+                    autoFocus
+                    value={matName}
+                    onChange={(e) => setMatName(e.target.value)}
+                    placeholder="e.g. Cement OPC 53"
+                    className="mt-1 w-full bg-input border border-border-custom rounded-lg px-3 py-2 text-sm text-foreground placeholder-muted"
+                  />
+                ) : (
+                  // Issuing or sending away: only what this site holds, in the
+                  // unit it is kept in, so a typo cannot miss the stock.
+                  <>
+                    <select
+                      autoFocus
+                      value={matName}
+                      onChange={(e) => {
+                        const row = rows.find((r) => r.material_name === e.target.value);
+                        setMatName(e.target.value);
+                        if (row) {
+                          setUnit(row.unit || "");
+                          if (row.category) setCat(row.category);
+                        }
+                      }}
+                      className="mt-1 w-full bg-input border border-border-custom rounded-lg px-3 py-2 text-sm text-foreground"
+                    >
+                      <option value="">Pick a material in stock</option>
+                      {rows.filter((r) => r.current_stock > 0).map((r) => (
+                        <option key={r.material_name} value={r.material_name}>
+                          {r.material_name} ({num(r.current_stock)} {r.unit || ""} in stock)
+                        </option>
+                      ))}
+                    </select>
+                    {rows.every((r) => r.current_stock <= 0) && (
+                      <p className="mt-1 text-[11px] text-muted">Nothing is in stock at this site yet.</p>
+                    )}
+                  </>
+                )}
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div>
@@ -369,9 +432,29 @@ export default function MaterialTab() {
                   />
                 </div>
               </div>
+              {modalType === "transferred" && (
+                <div>
+                  <label className="text-xs font-medium text-muted">Send to site</label>
+                  <select
+                    value={destProjectId}
+                    onChange={(e) => setDestProjectId(e.target.value)}
+                    className="mt-1 w-full bg-input border border-border-custom rounded-lg px-3 py-2 text-sm text-foreground"
+                  >
+                    <option value="">Pick a site</option>
+                    {otherSites.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name || p.project_name}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="mt-1 text-[10px] text-muted">
+                    The material comes off this site&apos;s stock and is added to the other site&apos;s stock.
+                  </p>
+                </div>
+              )}
               <div>
                 <label className="text-xs font-medium text-muted">
-                  Quantity ({modalType === "received" ? "to add" : "to consume"})
+                  Quantity ({modalType === "received" ? "to add" : modalType === "transferred" ? "to send" : "to consume"})
                 </label>
                 <input
                   type="number"
@@ -396,10 +479,10 @@ export default function MaterialTab() {
                   type="submit"
                   disabled={saving}
                   className={`px-4 py-2 text-white text-sm font-bold rounded-lg disabled:opacity-40 ${
-                    modalType === "received" ? "bg-primary" : "bg-danger"
+                    modalType === "received" || modalType === "transferred" ? "bg-primary" : "bg-danger"
                   }`}
                 >
-                  {saving ? "Saving…" : modalType === "received" ? "Receive" : "Issue"}
+                  {saving ? "Saving…" : modalType === "received" ? "Receive" : modalType === "transferred" ? "Transfer" : "Issue"}
                 </button>
               </div>
             </form>

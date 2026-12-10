@@ -8,6 +8,7 @@ import logging
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
+from app.equipment_cost import deployment_hours, logged_hours_by_deployment
 from decimal import Decimal
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query
@@ -43,7 +44,7 @@ from app.models import (
     BOQItem, BOQDocument, MaterialTransaction, GRNItem, GoodsReceiptNote,
     DebitNote, CreditNote, BankAccount, TransactionDeduction,
     Company, CompanyBranch, PdfTemplate,
-    QualityChecklist, Equipment, EquipmentDeployment, FuelLog, MaintenanceSchedule,
+    QualityChecklist, Equipment, EquipmentDeployment, EquipmentDailyLog, FuelLog, MaintenanceSchedule,
     LibraryParty, LibraryCostCode, LibraryMaterial, LibraryRate,
     Todo, MusterRoll, FaceRecognitionLog
 )
@@ -463,6 +464,15 @@ def _rep_task_report(db: Session, cid: uuid.UUID, pid: Optional[uuid.UUID]):
     return rows
 
 
+def _cancelled_grns(db: Session):
+    """GRN ids cancelled after receipt: a cancelled GRN keeps its rows and gets
+    a grn_cancellation stock entry pointing at it. Its goods were not received."""
+    return db.query(MaterialTransaction.source_ref_id).filter(
+        MaterialTransaction.type == "grn_cancellation",
+        MaterialTransaction.source_ref_id.isnot(None),
+    )
+
+
 def _rep_po_item(db: Session, cid: uuid.UUID, pid: Optional[uuid.UUID]):
     q = db.query(PurchaseOrderItem).join(PurchaseOrder, PurchaseOrderItem.po_id == PurchaseOrder.id)
     q = q.filter(PurchaseOrder.company_id == cid)
@@ -476,6 +486,7 @@ def _rep_po_item(db: Session, cid: uuid.UUID, pid: Optional[uuid.UUID]):
         for gi in db.query(GRNItem).join(GoodsReceiptNote).filter(
             GoodsReceiptNote.po_id == it.po_id,
             GRNItem.po_item_id == it.id,
+            GoodsReceiptNote.id.notin_(_cancelled_grns(db)),
         ).all():
             received_qty += float(gi.received_qty)
         ordered_qty = float(it.quantity)
@@ -2125,7 +2136,8 @@ def _material_flow(db: Session, proj_ids, pid):
     if po_items:
         got: dict = {}
         for po_item_id, qty in db.query(GRNItem.po_item_id, GRNItem.received_qty).filter(
-            GRNItem.po_item_id.in_([it.id for it, _ in po_items])
+            GRNItem.po_item_id.in_([it.id for it, _ in po_items]),
+            GRNItem.grn_id.notin_(_cancelled_grns(db)),
         ).all():
             got[po_item_id] = got.get(po_item_id, 0.0) + float(qty or 0)
         for it, po in po_items:
@@ -2699,15 +2711,49 @@ def _rep_subcon_deduction_retention(db: Session, cid: uuid.UUID, pid: Optional[u
         return _REPORT_FAILED
 
 
+_IST_REP = timezone(timedelta(hours=5, minutes=30))
+
+
 def _rep_daily_based_equipment_used(db: Session, cid: uuid.UUID, pid: Optional[uuid.UUID]):
     try:
         q = db.query(EquipmentDeployment).join(Equipment, EquipmentDeployment.equipment_id == Equipment.id).filter(Equipment.company_id == cid)
         if pid:
             q = q.filter(EquipmentDeployment.project_id == pid)
         rows = []
-        for dep in q.order_by(EquipmentDeployment.start_date.desc()).all():
+        deps = q.order_by(EquipmentDeployment.start_date.desc()).all()
+        # The machine log book is a line per day: report those days as they
+        # were written. A stint with no log book keeps its single row.
+        logs_by_dep: dict = {}
+        if deps:
+            for log in db.query(EquipmentDailyLog).filter(
+                EquipmentDailyLog.deployment_id.in_([d.id for d in deps])
+            ).order_by(EquipmentDailyLog.log_date.desc()).all():
+                logs_by_dep.setdefault(log.deployment_id, []).append(log)
+        for dep in deps:
             eq = _get(db, Equipment, dep.equipment_id)
             proj = _get(db, Project, dep.project_id) if dep.project_id else None
+            if dep.id in logs_by_dep:
+                for log in logs_by_dep[dep.id]:
+                    day0 = datetime.combine(log.log_date, datetime.min.time(), tzinfo=_IST_REP)
+                    litres = sum(float(f.liters or 0) for f in db.query(FuelLog).filter(
+                        FuelLog.equipment_id == dep.equipment_id,
+                        FuelLog.logged_date >= day0, FuelLog.logged_date < day0 + timedelta(days=1)).all())
+                    status_word = {"worked": "Worked", "idle": "Idle", "breakdown": "Breakdown"}.get(log.work_status, log.work_status)
+                    rows.append({
+                        "Project Name": proj.name if proj else "",
+                        "Equipment Name": eq.name if eq else "",
+                        "Vehicle No.": eq.code if eq else "",
+                        "Ownership Type": eq.ownership_type if eq else "",
+                        "Category": eq.category if eq else "",
+                        "Start Date": _clean(log.log_date),
+                        "End Date": _clean(log.log_date),
+                        "Hours Used": _clean(round(float(log.hours_worked or 0), 2)),
+                        "Start Reading": "",
+                        "End Reading": _clean(log.meter_reading) if log.meter_reading is not None else "",
+                        "Fuel Added (Litres)": _clean(round(litres, 2)),
+                        "Remarks": f"{status_word}. {log.remarks}" if log.remarks else status_word,
+                    })
+                continue
             fq = db.query(FuelLog).filter(FuelLog.equipment_id == dep.equipment_id, FuelLog.project_id == dep.project_id)
             if dep.start_date:
                 start = dep.start_date.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -2768,7 +2814,9 @@ def _rep_equipment_usage_detail(db: Session, cid: uuid.UUID, pid: Optional[uuid.
         if pid:
             q = q.filter(EquipmentDeployment.project_id == pid)
         rows = []
-        for dep in q.order_by(EquipmentDeployment.start_date.desc()).all():
+        deps = q.order_by(EquipmentDeployment.start_date.desc()).all()
+        logged = logged_hours_by_deployment(db, [d.id for d in deps])
+        for dep in deps:
             eq = _get(db, Equipment, dep.equipment_id)
             proj = _get(db, Project, dep.project_id) if dep.project_id else None
             rows.append({
@@ -2780,7 +2828,8 @@ def _rep_equipment_usage_detail(db: Session, cid: uuid.UUID, pid: Optional[uuid.
                 "Used Date": _clean(dep.start_date),
                 "Entry Type": "Deployment",
                 "Unit": "Hours",
-                "Qty": _clean(dep.hours_used or 0),
+                # Same hours the site is charged for (log book, meter, else clock).
+                "Qty": _clean(round(deployment_hours(dep, logged), 2)),
                 "Start at": _clean(dep.start_date),
                 "Stop at": _clean(dep.end_date),
                 "Notes": dep.remarks or "",

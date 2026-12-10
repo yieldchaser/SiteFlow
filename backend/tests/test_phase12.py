@@ -232,18 +232,22 @@ def test_phase12():
         maint_done = r.json()
         assert maint_done["status"] == "completed"
 
-        # Verify status transitions back to available
+        # The service is done and the crane is still deployed on its site, so it
+        # goes back to "deployed", not "available" (it is not free in the yard).
         r = s.get(f"{BASE}/equipment/{company_id}")
         crane_avail = [e for e in r.json() if e["id"] == crane_id][0]
-        assert crane_avail["status"] == "available"
+        assert crane_avail["status"] == "deployed"
         print(f"  [OK] Completed maintenance. Crane status transitioned back to 'available'")
 
         # ── 9. List Maintenance Schedules ────────────────────────────────────
         r = s.get(f"{BASE}/equipment/maintenance-schedules/{crane_id}")
         assert r.status_code == 200
         schedules = r.json()
-        assert len(schedules) == 2
-        print(f"  [OK] Crane maintenance schedules retrieved (count=2)")
+        # Recording the booked service as done closes that booking (R2-531),
+        # so there is one row, completed, not a booking plus a duplicate.
+        assert len(schedules) == 1
+        assert schedules[0]["status"] == "completed"
+        print(f"  [OK] Crane maintenance schedules retrieved (count=1)")
 
         print()
         print("[PASS] All Phase 12 Equipment & Machinery Tracking tests passed!")
