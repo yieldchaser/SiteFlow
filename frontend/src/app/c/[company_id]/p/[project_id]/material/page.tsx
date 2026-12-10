@@ -83,6 +83,14 @@ export default function MaterialTab() {
     load();
   }, [load]);
 
+  // Finance > Create Transaction > Material Transfer lands here with
+  // ?transfer=1: stock moves between sites from this screen, not as a bill.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("transfer") !== "1") return;
+    const t = setTimeout(() => setModalType("transferred"), 0);
+    return () => clearTimeout(t);
+  }, []);
+
   // Categories come from the company's own lists: the Material Category
   // Library and the categories on library materials (stock received by GRN
   // takes its category from there). The generic defaults are only a fallback

@@ -635,6 +635,16 @@ export default function FinancePage() {
       router.push(`/c/${companyId}/d/subcon`);
       return;
     }
+    // Moving stock between sites is a stock movement, not a bill: the bill
+    // form booked an amount and left both sites' stock unchanged.
+    if (type === "Material Transfer") {
+      if (!activeProjectId) {
+        alert("Pick the site the material is leaving from in the menu first.");
+        return;
+      }
+      router.push(`/c/${companyId}/p/${activeProjectId}/material?transfer=1`);
+      return;
+    }
     const key = PROJECT_TXN_TYPE[type];
     if (key) {
       if (!activeProjectId) {
@@ -655,7 +665,11 @@ export default function FinancePage() {
     
     if (selectedTxnType === "Party to Party") {
       if (!amount || amtVal <= 0 || !paymentFromParty || !paymentToParty) {
-        alert("Please select both parties and enter a valid amount");
+        alert("Pick who paid, who was paid, and the amount.");
+        return;
+      }
+      if (paymentFromParty === paymentToParty) {
+        alert("The party who paid and the party who was paid cannot be the same.");
         return;
       }
       setSubmitting(true);
@@ -712,7 +726,9 @@ export default function FinancePage() {
           };
           
           setTransactions([newTxn1, newTxn2, ...transactions]);
-          alert("Party to Party transfer recorded successfully!");
+          // Reload so party balances and the transaction list show both legs.
+          fetchData();
+          alert(`Recorded: ${fromName} paid ${toName} ${inr(amtVal)}.`);
         } else {
           const err = await res.json();
           alert(`Failed: ${detailToMessage(err.detail, "Server error")}`);
@@ -3092,7 +3108,7 @@ export default function FinancePage() {
               <div className="flex justify-between items-center border-b border-border-custom pb-4 mb-5">
                 <div>
                   <h3 className="text-sm font-bold text-foreground uppercase tracking-wider">
-                    {selectedTxnType === "Upload Payments" ? "ADD PAYMENT" : selectedTxnType}
+                    {selectedTxnType === "Upload Payments" ? "Upload payments" : selectedTxnType}
                   </h3>
                 </div>
                 <div className="flex items-center gap-3">
@@ -3129,7 +3145,7 @@ export default function FinancePage() {
                               a.href = url; a.download = "siteflow_payment_template.csv"; a.click();
                               URL.revokeObjectURL(url);
                             }} className="text-primary hover:underline font-bold cursor-pointer inline-flex items-center gap-1">
-                              SiteFlow Payment Request template <Icon name="inbox" className="w-3.5 h-3.5" />
+                              SiteFlow payment template <Icon name="inbox" className="w-3.5 h-3.5" />
                             </span>{" "}
                             (column names and order of columns need to match exactly with the sample file).
                           </li>
@@ -3191,20 +3207,19 @@ export default function FinancePage() {
               ) : selectedTxnType === "Party to Party" ? (
                 /* PARTY TO PARTY PAYMENT (Screenshot 4) */
                 <div className="space-y-4 text-xs">
-                  <div className="flex justify-between items-center bg-background/50 border border-border-custom rounded-lg p-2.5">
-                    <span className="text-muted text-[10px] font-bold uppercase">Date</span>
-                    <span className="text-foreground font-semibold font-sans">{formatDmy(txnDate)}</span>
-                  </div>
-
+                  <p className="text-muted leading-relaxed">
+                    Money one party paid straight to another on your behalf, for example your client paying your supplier directly.
+                    It settles both their balances with you. Nothing moves through your own cash or bank.
+                  </p>
                   <div>
-                    <label className="text-[10px] text-muted uppercase font-bold block mb-1">Payment From (Debit)*</label>
+                    <label className="text-[10px] text-muted uppercase font-bold block mb-1">Paid by*</label>
                     <select
                       value={paymentFromParty}
                       onChange={e => setPaymentFromParty(e.target.value)}
                       required
                       className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground focus:outline-none focus:border-primary text-xs"
                     >
-                      <option value="">Select party to debit...</option>
+                      <option value="">Who paid the money</option>
                       {usersList.map((u: any) => (
                         <option key={u.id} value={u.id}>{u.name} ({u.role || "—"})</option>
                       ))}
@@ -3215,15 +3230,15 @@ export default function FinancePage() {
                   </div>
 
                   <div>
-                    <label className="text-[10px] text-muted uppercase font-bold block mb-1">Payment To (Credit)*</label>
+                    <label className="text-[10px] text-muted uppercase font-bold block mb-1">Paid to*</label>
                     <select
                       value={paymentToParty}
                       onChange={e => setPaymentToParty(e.target.value)}
                       required
                       className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground focus:outline-none focus:border-primary text-xs"
                     >
-                      <option value="">Select party to credit...</option>
-                      {usersList.map((u: any) => (
+                      <option value="">Who received it</option>
+                      {usersList.filter((u: { id: string }) => u.id !== paymentFromParty).map((u: any) => (
                         <option key={u.id} value={u.id}>{u.name} ({u.role || "—"})</option>
                       ))}
                     </select>

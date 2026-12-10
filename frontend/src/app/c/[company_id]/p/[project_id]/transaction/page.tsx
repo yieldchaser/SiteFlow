@@ -891,7 +891,7 @@ function NewTransactionModal({
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         <div className="col-span-2">
-          <Lbl>{cfg.endpoint === "payment" ? (cfg.direction === "in" ? "Received From" : "Paid To") : cfg.direction === "out" ? "Party (Bill From)" : "Party (Bill To)"}</Lbl>
+          <Lbl>{cfg.endpoint === "payment" ? (cfg.direction === "in" ? "Received From" : "Paid To") : cfg.endpoint === "debit" ? "Supplier or subcontractor" : cfg.endpoint === "credit" ? "Client" : cfg.direction === "out" ? "Party (Bill From)" : "Party (Bill To)"}</Lbl>
           <select value={partyId} onChange={(e) => setPartyId(e.target.value)} className="w-full rounded-md border border-border-custom bg-background px-3 py-2 text-sm text-foreground">
             <option value="">Select party</option>
             {members.map((m) => (
@@ -923,6 +923,23 @@ function NewTransactionModal({
           )}
         </div>
 
+        {cfg.key === "material_transfer" && (
+          <div className="col-span-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground">
+            This records a bill only and does not move any stock. To send material to another site, use Transfer on this site&apos;s Material tab.{" "}
+            <a href={`/c/${companyId}/p/${projectId}/material?transfer=1`} className="text-primary font-semibold hover:underline">Open Transfer</a>
+          </div>
+        )}
+
+        {(cfg.endpoint === "debit" || cfg.endpoint === "credit") && (
+          <div className="col-span-2 text-xs text-muted -mt-1">
+            {cfg.endpoint === "debit"
+              ? cfg.key === "material_return"
+                ? "Material sent back to a supplier. It lowers what you owe them."
+                : "You charge a supplier or subcontractor back, for example short supply, rejected material or a penalty. It lowers what you owe them."
+              : "You give a client a reduction on a bill you raised, for example a rate correction. It lowers what they owe you."}
+          </div>
+        )}
+
         {(cfg.endpoint === "debit" || cfg.endpoint === "credit") && (
           <div className="col-span-2">
             <Lbl>Link to Invoice / Bill (Optional)</Lbl>
@@ -934,9 +951,12 @@ function NewTransactionModal({
               <option value="">No invoice link (Standalone Note)</option>
               {bills
                 .filter((b) => b.party_company_user_id === selectedMember?.company_team_id && b.status !== "Cancelled" && b.status !== "cancelled")
+                // A debit note goes against a supplier's bill, a credit note
+                // against a bill we raised; the list mixed both.
+                .filter((b) => (cfg.endpoint === "debit" ? EXPENSE_TYPES : REVENUE_TYPES).includes(b.invoice_type))
                 .map((b) => (
                   <option key={b.id} value={b.id}>
-                    {b.invoice_number || b.id} · ₹{b.total_payable ?? b.subtotal ?? 0} ({b.invoice_type || "Invoice"})
+                    {b.invoice_number || "Bill"} · {formatDate(b.invoice_date)} · {fmtINR(Number(b.total_payable ?? b.subtotal ?? 0))}
                   </option>
                 ))}
             </select>
@@ -1059,8 +1079,8 @@ function NewTransactionModal({
               <button type="button" onClick={addItem} className="text-xs rounded-md border border-border-custom px-2 py-1 text-muted hover:text-foreground">+ Add line</button>
             </div>
             {items.map((it, i) => (
-              <div key={i} className="grid grid-cols-12 gap-2 mb-2">
-                <input placeholder="Description" value={it.desc} onChange={(e) => setItems((s) => s.map((x, j) => j === i ? { ...x, desc: e.target.value } : x))} className={(cfg.key === "sales_invoice" || cfg.key === "material_sales" ? "col-span-2" : "col-span-3") + " rounded-md border border-border-custom bg-background px-2 py-1.5 text-sm text-foreground"} />
+              <div key={i} className="grid grid-cols-12 gap-2 mb-3 pb-3 border-b border-border-custom/40 last:border-b-0">
+                <input placeholder="Description" value={it.desc} onChange={(e) => setItems((s) => s.map((x, j) => j === i ? { ...x, desc: e.target.value } : x))} className={(cfg.key === "sales_invoice" || cfg.key === "material_sales" ? "col-span-9" : "col-span-12") + " rounded-md border border-border-custom bg-background px-2 py-1.5 text-sm text-foreground"} />
                 {/* R2-747: HSN/SAC is required per line on a tax invoice, so the
                     field is shown exactly where the backend demands it. Showing
                     it only for revenue types keeps every other form unchanged. */}
@@ -1070,17 +1090,17 @@ function NewTransactionModal({
                     title="HSN/SAC code: mandatory on a tax invoice (Rule 46, CGST Rules)"
                     value={it.hsn}
                     onChange={(e) => setItems((s) => s.map((x, j) => j === i ? { ...x, hsn: e.target.value } : x))}
-                    className="col-span-1 rounded-md border border-border-custom bg-background px-2 py-1.5 text-sm text-foreground"
+                    className="col-span-3 rounded-md border border-border-custom bg-background px-2 py-1.5 text-sm text-foreground"
                   />
                 )}
-                <select value={it.costCodeId} onChange={(e) => setItems((s) => s.map((x, j) => j === i ? { ...x, costCodeId: e.target.value } : x))} className="col-span-2 rounded-md border border-border-custom bg-background px-2 py-1.5 text-sm text-foreground">
+                <select value={it.costCodeId} onChange={(e) => setItems((s) => s.map((x, j) => j === i ? { ...x, costCodeId: e.target.value } : x))} className="col-span-3 rounded-md border border-border-custom bg-background px-2 py-1.5 text-sm text-foreground">
                   <option value="">Cost Code</option>
                   {costCodes.map((c) => <option key={c.id} value={c.id}>{c.code} · {c.name}</option>)}
                 </select>
                 <UnitInput autoComplete="off" placeholder="Unit" value={it.unit} onChange={(e) => setItems((s) => s.map((x, j) => j === i ? { ...x, unit: e.target.value } : x))} className="col-span-2 rounded-md border border-border-custom bg-background px-2 py-1.5 text-sm text-foreground" />
                 <input type="number" placeholder="Qty" value={it.qty} onChange={(e) => setItems((s) => s.map((x, j) => j === i ? { ...x, qty: e.target.value } : x))} className="col-span-2 rounded-md border border-border-custom bg-background px-2 py-1.5 text-sm text-foreground" />
-                <input type="number" placeholder="Rate" value={it.rate} onChange={(e) => setItems((s) => s.map((x, j) => j === i ? { ...x, rate: e.target.value } : x))} className="col-span-2 rounded-md border border-border-custom bg-background px-2 py-1.5 text-sm text-foreground" />
-                <div className="col-span-1 flex items-center justify-end text-sm text-muted">
+                <input type="number" placeholder="Rate" value={it.rate} onChange={(e) => setItems((s) => s.map((x, j) => j === i ? { ...x, rate: e.target.value } : x))} className="col-span-3 rounded-md border border-border-custom bg-background px-2 py-1.5 text-sm text-foreground" />
+                <div className="col-span-2 flex items-center justify-end text-sm text-muted">
                   {fmtINR((parseFloat(it.qty) || 0) * (parseFloat(it.rate) || 0), currencyDecimalPlaces)}
                 </div>
               </div>
