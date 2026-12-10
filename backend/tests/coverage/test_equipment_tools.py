@@ -164,3 +164,10 @@ def test_screens_carry_the_tools():
     assert "MachineToolsModal" in site, "site Machines page cannot open a machine's tools"
     dpr = _src("d/dpr/page.tsx")
     assert "/tool-events?" in dpr and "Tool written off" in dpr, "DPR does not show tools lost at the site"
+
+
+def test_tools_dialog_shows_nothing_to_save_while_loading():
+    tools = _src("d/equipment/Tools.tsx")
+    body = tools[tools.index("export function MachineToolsModal"):]
+    # The date box and Save check flashed up before the list loaded.
+    assert body.index("tools === null ?") < body.index("Checked on"), "tools dialog shows the check form before the tools load"

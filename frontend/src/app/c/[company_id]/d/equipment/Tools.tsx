@@ -303,7 +303,10 @@ export function MachineToolsModal({
   return (
     <Modal title={`Tools with ${machineLabel(eq)}`} onClose={onClose}>
       <form onSubmit={submit} className="space-y-3 text-xs">
-        {tools && tools.length === 0 ? (
+        {tools === null ? (
+          // Nothing to tick or save until the list is in.
+          <p className="text-muted py-6 text-center">Loading tools...</p>
+        ) : tools.length === 0 ? (
           <EmptyState
             title="No tools listed with this machine"
             description="List its kelly bar, augers, buckets and casing, so you can tick them off at every move and see when one goes missing."
