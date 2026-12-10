@@ -1412,7 +1412,7 @@ export default function FinancePage() {
 
             <div className="relative">
               <button onClick={() => setIsDropdownOpen(!isDropdownOpen)}
-                className="flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-bold text-white hover:opacity-90 transition-all cursor-pointer">
+                className="flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-primary px-4 py-2 text-xs font-bold text-white hover:opacity-90 transition-all cursor-pointer">
                 Create Transaction +
               </button>
               {isDropdownOpen && (

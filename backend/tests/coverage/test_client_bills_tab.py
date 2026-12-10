@@ -120,3 +120,16 @@ def test_other_partys_money_is_not_applied(client, db, make_tenant, auth_headers
 def test_client_bills_tab_can_approve():
     src = (FRONTEND / "app" / "c" / "[company_id]" / "d" / "billing" / "page.tsx").read_text(encoding="utf-8")
     assert "approveClientBill(b.id)" in src, "Client Bills rows lost their Approve button"
+
+
+def test_procurement_and_billing_say_which_site():
+    comp = (FRONTEND / "components" / "SitePicker.tsx").read_text(encoding="utf-8")
+    assert 'aria-label="Site"' in comp
+    for page in ("billing", "procurement"):
+        src = (FRONTEND / "app" / "c" / "[company_id]" / "d" / page / "page.tsx").read_text(encoding="utf-8")
+        assert "<SitePicker" in src, f"{page} page lost its site picker"
+
+
+def test_material_category_suggests_existing_groups():
+    src = (FRONTEND / "app" / "c" / "[company_id]" / "d" / "library" / "page.tsx").read_text(encoding="utf-8")
+    assert 'list="material-category-suggestions"' in src, "material category is free text again"

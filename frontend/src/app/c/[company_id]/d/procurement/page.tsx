@@ -6,6 +6,7 @@ import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useProject } from "@/context/ProjectContext";
+import SitePicker from "@/components/SitePicker";
 import { useCompanySettings } from "@/context/CompanySettingsContext";
 import { getApiHost, readErrorDetail } from "@/lib/api";
 import { authHeaders, downloadWithAuth, formatDate, formatLabel, todayLocalISO } from "@/lib/siteflow";
@@ -915,7 +916,8 @@ export default function ProcurementPage() {
           title="Site Material Procurement"
           subtitle="Material requests, purchase orders, deliveries and site stock"
         >
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2 [&>button]:whitespace-nowrap">
+            <SitePicker />
             <button onClick={() => { setSelectedRFQItem(""); setShowRFQDrawer(true); }} className="px-3.5 py-1.5 border border-primary/20 hover:bg-primary/10 rounded-md text-xs font-bold text-primary transition-all inline-flex items-center gap-1.5 cursor-pointer">
               <Icon name="bolt" className="w-3.5 h-3.5" />Compare Quotes
             </button>

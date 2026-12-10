@@ -371,6 +371,28 @@ export default function LibraryHubPage() {
     fetchLibraryData();
   }, [activeTab, companyId, accessToken, partyTypeFilter]);
 
+  // Category suggestions for the material form: the Material Category Library
+  // plus every category already typed on a material. Free text made one group
+  // turn up as "RMC-Ultratech", "RMC-Utratech" and "RMC- Ultratech".
+  const [categoryLibrary, setCategoryLibrary] = useState<string[]>([]);
+  useEffect(() => {
+    if (activeTab !== "material" || !companyId || !accessToken) return;
+    fetch(`${apiHost}/apis/v3/library/material-categories/${companyId}`, { headers: { Authorization: `Bearer ${accessToken}` } })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((rows: Array<{ name?: string }>) => setCategoryLibrary(rows.map((r) => String(r.name || "")).filter(Boolean)))
+      .catch(() => setCategoryLibrary([]));
+  }, [activeTab, companyId, accessToken, apiHost]);
+  const categorySuggestions = React.useMemo(() => {
+    const seen = new Map<string, string>();
+    const used = activeTab === "material" ? libraryData.map((m: { category?: string }) => m.category || "") : [];
+    for (const raw of [...categoryLibrary, ...used]) {
+      const name = raw.trim();
+      const key = name.toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (name && !seen.has(key)) seen.set(key, name);
+    }
+    return [...seen.values()].sort((a, b) => a.localeCompare(b));
+  }, [categoryLibrary, libraryData, activeTab]);
+
   const handleDeleteItem = async (itemId: string) => {
     if (!confirm("Delete this item from the library?")) return;
     try {
@@ -1909,11 +1931,18 @@ export default function LibraryHubPage() {
                 <label className="text-xs font-medium text-muted uppercase tracking-wider block mb-1.5">Category / Group</label>
                 <input
                   type="text"
+                  list="material-category-suggestions"
                   value={matCategory}
                   onChange={(e) => setMatCategory(e.target.value)}
-                  placeholder="e.g. Concrete Materials"
+                  placeholder="e.g. RMC, Steel, Diesel"
                   className="input-field w-full px-3 py-2 text-xs focus:outline-none"
                 />
+                <datalist id="material-category-suggestions">
+                  {categorySuggestions.map((c) => <option key={c} value={c} />)}
+                </datalist>
+                {categorySuggestions.length > 0 && (
+                  <p className="text-[10px] text-muted">Pick a group you already use so stock reports add up under one name.</p>
+                )}
               </div>
 
               <div className="space-y-1">

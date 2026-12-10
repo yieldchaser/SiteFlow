@@ -74,8 +74,8 @@ export default function PageHeader({ title, subtitle, breadcrumbs, children, act
   };
 
   return (
-    <header className="px-4 sm:px-6 py-3 border-b border-border-custom bg-card flex justify-between items-center shrink-0">
-      <div className="flex items-center gap-3 min-w-0">
+    <header className="px-4 sm:px-6 py-3 border-b border-border-custom bg-card flex justify-between items-center gap-3 shrink-0">
+      <div className="flex items-center gap-3 min-w-[9rem] flex-1">
         <button
           type="button"
           onClick={toggleMobile}
@@ -108,12 +108,12 @@ export default function PageHeader({ title, subtitle, breadcrumbs, children, act
         </div>
       </div>
 
-      <div className="flex items-center gap-4">
+      <div className="flex items-center gap-4 min-w-0">
         {/* Primary Action Slot */}
         {action && <div className="flex items-center gap-2">{action}</div>}
 
         {/* Children slots for filters or buttons specific to page */}
-        {children && <div className="flex items-center gap-3">{children}</div>}
+        {children && <div className="flex flex-wrap items-center justify-end gap-3 min-w-0">{children}</div>}
 
         {/* Universal Tools */}
         <div className="flex items-center gap-3 pl-3 border-l border-border-custom">

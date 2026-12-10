@@ -13,6 +13,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import Icon from "@/components/marketing/Icon";
 import Badge from "@/components/ui/Badge";
 import FieldHint from "@/components/ui/FieldHint";
+import SitePicker from "@/components/SitePicker";
 import { useCustomFields, CustomFieldsSection } from "@/components/CustomFieldsSection";
 
 // Types
@@ -100,10 +101,9 @@ interface DebitCreditNote {
 export default function SubcontractorBillingPage() {
   const { company_id } = useParams();
   const companyId = company_id || "demo-company";
-  const { activeProjectId, setActiveProjectId, projects, projectsLoadingState } = useProject();
+  const { activeProjectId, projects, projectsLoadingState } = useProject();
   // Bills belong to a site. Only a real site of this company counts as picked:
   // with none picked every tab used to sit on "Loading..." for ever.
-  const sites = projects.filter((p) => !p.is_office);
   const projectId = projects.some((p) => p.id === activeProjectId) ? activeProjectId : "";
   // Project the lists were last loaded for; until it matches they say Loading.
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
@@ -769,17 +769,7 @@ export default function SubcontractorBillingPage() {
         subtitle="Bills to your client, and running bills, work orders, retention and TDS for subcontractors"
       >
         <div className="flex items-center gap-2">
-          <select
-            value={projectId}
-            onChange={(e) => setActiveProjectId(e.target.value)}
-            aria-label="Site"
-            className="bg-input border border-border-custom rounded-md px-2 py-1.5 text-xs font-semibold text-foreground max-w-[14rem]"
-          >
-            {!projectId && <option value="">Pick the site</option>}
-            {(sites.length ? sites : projects).map((p) => (
-              <option key={p.id} value={p.id}>{p.project_name || p.name}</option>
-            ))}
-          </select>
+          <SitePicker />
           {!projectId ? null : tab === "client" ? (
             projectId ? (
               <Link
