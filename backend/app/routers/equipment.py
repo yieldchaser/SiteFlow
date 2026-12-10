@@ -10,6 +10,9 @@ How a contractor runs plant, which this router follows:
   hour meter), and whether it worked, stood idle or broke down. The site's
   machine cost is those hours times the machine's rate (see equipment_cost).
 - Diesel filled at site and services/repairs are logged against the machine.
+- Tools and attachments (kelly bar, augers, buckets, casing) are kept with a
+  machine and travel with it. A tool check marks the ones not there as
+  missing at that site; one written off as lost is charged to that site.
 """
 
 import uuid
@@ -22,7 +25,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 from app.database import get_db
 from app.auth import get_current_user, verify_company_access, verify_project_access, get_company_membership, require_permission, project_ids_for_user
-from app.models import Company, Equipment, EquipmentDailyLog, EquipmentDeployment, FuelLog, MaintenanceSchedule, Project, User
+from app.models import Company, Equipment, EquipmentDailyLog, EquipmentDeployment, EquipmentTool, EquipmentToolEvent, FuelLog, MaintenanceSchedule, Project, User
 from app.workflow_controls import enforce_entry_creation_window
 from app.routers.delete_logs import log_deletion
 from app.office_projects import is_office_project
@@ -111,6 +114,9 @@ class EquipmentResponse(BaseModel):
     month_hours: Optional[float] = None
     last_log_date: Optional[date] = None
     last_log_status: Optional[str] = None
+    # Tools kept with this machine, and how many of them are missing.
+    tools_count: int = 0
+    tools_missing: int = 0
 
     class Config:
         from_attributes = True
@@ -406,6 +412,12 @@ def _fleet_view(db: Session, eqs: List[Equipment]) -> List[EquipmentResponse]:
         vals = [float(v) for v in (start_top, end_top) if v is not None]
         if vals:
             dep_top[eq_id] = max(vals)
+    tool_counts: dict = {}
+    for eq_id, st in db.query(EquipmentTool.equipment_id, EquipmentTool.status).filter(
+        EquipmentTool.equipment_id.in_(ids), EquipmentTool.status.in_(("ok", "missing")),
+    ).all():
+        n, miss = tool_counts.get(eq_id, (0, 0))
+        tool_counts[eq_id] = (n + 1, miss + (1 if st == "missing" else 0))
     out = []
     for e in eqs:
         dep = open_deps.get(e.id)
@@ -425,6 +437,7 @@ def _fleet_view(db: Session, eqs: List[Equipment]) -> List[EquipmentResponse]:
         view.month_hours = round(float(month_hours.get(e.id) or 0), 2)
         view.last_log_date = last.log_date if last else None
         view.last_log_status = last.work_status if last else None
+        view.tools_count, view.tools_missing = tool_counts.get(e.id, (0, 0))
         out.append(view)
     return out
 
@@ -1171,3 +1184,383 @@ def get_equipment_expense_pdf(
     if bill.invoice_type != "equipment":
         raise HTTPException(status_code=400, detail="Bill is not an equipment expense")
     return get_bill_pdf(bill_id=bill_id, db=db, current_user=current_user)
+
+
+# ─── Tools and attachments ───────────────────────────────────────────────────
+# A tool is with a machine (and so wherever the machine is) or in the yard.
+# Status: ok, missing (not found at a check), lost (written off, charged to
+# the site where it went missing), scrapped (worn out, no charge).
+
+class ToolCreate(BaseModel):
+    company_id: uuid.UUID
+    equipment_id: Optional[uuid.UUID] = None
+    name: str = Field(..., min_length=1, max_length=255)
+    tool_type: Optional[str] = Field(None, max_length=100)
+    size: Optional[str] = Field(None, max_length=50)
+    tag_number: Optional[str] = Field(None, max_length=100)
+    value: float = Field(0.0, ge=0, le=1e9)
+    notes: Optional[str] = Field(None, max_length=1000)
+
+
+class ToolUpdate(BaseModel):
+    # Present and null means "keep it in the yard".
+    equipment_id: Optional[uuid.UUID] = None
+    name: Optional[str] = Field(None, min_length=1, max_length=255)
+    tool_type: Optional[str] = Field(None, max_length=100)
+    size: Optional[str] = Field(None, max_length=50)
+    tag_number: Optional[str] = Field(None, max_length=100)
+    value: Optional[float] = Field(None, ge=0, le=1e9)
+    notes: Optional[str] = Field(None, max_length=1000)
+
+
+class ToolResponse(BaseModel):
+    id: uuid.UUID
+    equipment_id: Optional[uuid.UUID] = None
+    equipment_name: Optional[str] = None
+    equipment_code: Optional[str] = None
+    # Where the tool is now: its machine's site, or the yard.
+    where_project_id: Optional[uuid.UUID] = None
+    where: str
+    name: str
+    tool_type: Optional[str] = None
+    size: Optional[str] = None
+    tag_number: Optional[str] = None
+    value: float
+    status: str
+    missing_since: Optional[date] = None
+    missing_at_project_id: Optional[uuid.UUID] = None
+    missing_at: Optional[str] = None
+    lost_on: Optional[date] = None
+    last_checked_on: Optional[date] = None
+    notes: Optional[str] = None
+
+
+class ToolCheck(BaseModel):
+    check_date: date
+    # Tools found with the machine. Its tools not in this list are missing
+    # (or, with the machine in the yard, left in the yard). A yard tool in the
+    # list goes with the machine from now on.
+    present_ids: List[uuid.UUID] = []
+
+
+class ToolFound(BaseModel):
+    found_on: date
+    # The machine it is back with; empty means it is back in the yard.
+    equipment_id: Optional[uuid.UUID] = None
+
+
+class ToolWriteOff(BaseModel):
+    lost_on: date
+    note: Optional[str] = Field(None, max_length=1000)
+
+
+class ToolEventResponse(BaseModel):
+    id: uuid.UUID
+    tool_id: uuid.UUID
+    tool_name: str
+    tool_value: float
+    event: str
+    event_date: date
+    equipment_id: Optional[uuid.UUID] = None
+    equipment_name: Optional[str] = None
+    project_id: Optional[uuid.UUID] = None
+    project_name: Optional[str] = None
+    note: Optional[str] = None
+    created_by: Optional[str] = None
+
+
+def _tool_label(t: EquipmentTool) -> str:
+    return f"{t.name}{f' ({t.tag_number})' if t.tag_number else ''}"
+
+
+def _tool_views(db: Session, tools: List[EquipmentTool]) -> List[ToolResponse]:
+    eq_ids = {t.equipment_id for t in tools if t.equipment_id}
+    eqs = {e.id: e for e in db.query(Equipment).filter(Equipment.id.in_(eq_ids)).all()} if eq_ids else {}
+    open_deps = {
+        d.equipment_id: d.project_id for d in db.query(EquipmentDeployment).filter(
+            EquipmentDeployment.equipment_id.in_(eq_ids), EquipmentDeployment.end_date == None,  # noqa: E711
+        ).all()
+    } if eq_ids else {}
+    pids = set(open_deps.values()) | {t.missing_at_project_id for t in tools if t.missing_at_project_id}
+    names = {p.id: p.name for p in db.query(Project).filter(Project.id.in_(pids)).all()} if pids else {}
+    out = []
+    for t in tools:
+        eq = eqs.get(t.equipment_id)
+        site = open_deps.get(t.equipment_id) if eq else None
+        if t.status == "lost":
+            where = "Written off"
+        elif t.status == "scrapped":
+            where = "Scrapped"
+        elif t.status == "missing":
+            where = f"Missing at {names.get(t.missing_at_project_id, 'the yard')}" if t.missing_at_project_id else "Missing in the yard"
+        elif eq and site:
+            where = names.get(site, "A site")
+        else:
+            where = "Yard"
+        out.append(ToolResponse(
+            id=t.id, equipment_id=t.equipment_id,
+            equipment_name=eq.name if eq else None, equipment_code=eq.code if eq else None,
+            where_project_id=site if t.status in ("ok", "missing") else None, where=where,
+            name=t.name, tool_type=t.tool_type, size=t.size, tag_number=t.tag_number,
+            value=float(t.value or 0), status=t.status,
+            missing_since=t.missing_since, missing_at_project_id=t.missing_at_project_id,
+            missing_at=names.get(t.missing_at_project_id) if t.missing_at_project_id else None,
+            lost_on=t.lost_on, last_checked_on=t.last_checked_on, notes=t.notes,
+        ))
+    return out
+
+
+def _tool_event(db: Session, t: EquipmentTool, event: str, day: date, user: User,
+                project_id=None, equipment_id=None, note: Optional[str] = None) -> None:
+    db.add(EquipmentToolEvent(
+        company_id=t.company_id, tool_id=t.id, event=event, event_date=day,
+        equipment_id=equipment_id if equipment_id is not None else t.equipment_id,
+        project_id=project_id, note=note,
+        created_by=user.name or user.email or None,
+    ))
+
+
+def _not_future(day: date, what: str) -> None:
+    if day > _today_ist():
+        raise HTTPException(status_code=400, detail=f"The {what} date cannot be in the future.")
+
+
+def _machine_for_tool(db: Session, company_id, equipment_id) -> Optional[Equipment]:
+    if equipment_id is None:
+        return None
+    eq = db.query(Equipment).filter(Equipment.id == equipment_id).first()
+    if not eq or eq.company_id != company_id:
+        raise HTTPException(status_code=404, detail="Machine not found")
+    return eq
+
+
+def _editable_tool(db: Session, tool_id, user: User) -> EquipmentTool:
+    t = db.query(EquipmentTool).filter(EquipmentTool.id == tool_id).first()
+    if not t:
+        raise HTTPException(status_code=404, detail="Tool not found")
+    get_company_membership(db, user, t.company_id)
+    require_permission(db, user, t.company_id, "equipment:edit")
+    return t
+
+
+@router.get("/{company_id}/tools", response_model=List[ToolResponse])
+def list_tools(company_id: uuid.UUID, db: Session = Depends(get_db), _: None = Depends(verify_company_access)):
+    tools = db.query(EquipmentTool).filter(EquipmentTool.company_id == company_id).order_by(EquipmentTool.name).all()
+    return _tool_views(db, tools)
+
+
+@router.post("/tools", response_model=ToolResponse, status_code=status.HTTP_201_CREATED)
+def add_tool(payload: ToolCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    get_company_membership(db, current_user, payload.company_id)
+    require_permission(db, current_user, payload.company_id, "equipment:edit")
+    eq = _machine_for_tool(db, payload.company_id, payload.equipment_id)
+    t = EquipmentTool(
+        company_id=payload.company_id, equipment_id=eq.id if eq else None,
+        name=payload.name.strip(), tool_type=(payload.tool_type or "").strip() or None,
+        size=(payload.size or "").strip() or None, tag_number=(payload.tag_number or "").strip() or None,
+        value=Decimal(str(payload.value)), notes=(payload.notes or "").strip() or None,
+        status="ok", last_checked_on=_today_ist(),
+    )
+    db.add(t)
+    db.flush()
+    _tool_event(db, t, "added", _today_ist(), current_user)
+    db.commit()
+    db.refresh(t)
+    return _tool_views(db, [t])[0]
+
+
+@router.put("/tools/{tool_id}", response_model=ToolResponse)
+def update_tool(tool_id: uuid.UUID, payload: ToolUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    t = _editable_tool(db, tool_id, current_user)
+    fields = payload.model_fields_set
+    for f in ("name", "tool_type", "size", "tag_number", "notes"):
+        if f in fields:
+            v = getattr(payload, f)
+            v = v.strip() if isinstance(v, str) else v
+            if f == "name" and not v:
+                raise HTTPException(status_code=400, detail="Give the tool a name.")
+            setattr(t, f, v or None if f != "name" else v)
+    if "value" in fields and payload.value is not None:
+        t.value = Decimal(str(payload.value))
+    if "equipment_id" in fields and payload.equipment_id != t.equipment_id:
+        if t.status != "ok":
+            raise HTTPException(status_code=400, detail=(
+                f"{_tool_label(t)} is {'missing' if t.status == 'missing' else 'not in use'}. "
+                "Mark it found first, with the machine it is back with."))
+        eq = _machine_for_tool(db, t.company_id, payload.equipment_id)
+        t.equipment_id = eq.id if eq else None
+        _tool_event(db, t, "moved", _today_ist(), current_user,
+                    note=f"Now with {eq.name} ({eq.code})" if eq else "Now in the yard")
+    db.commit()
+    db.refresh(t)
+    return _tool_views(db, [t])[0]
+
+
+@router.post("/{equipment_id}/tool-check")
+def check_tools(equipment_id: uuid.UUID, payload: ToolCheck, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Tick the tools that are with the machine today. The rest of its tools
+    are missing at the site it is on (or, in the yard, stay in the yard)."""
+    eq = db.query(Equipment).filter(Equipment.id == equipment_id).first()
+    if not eq:
+        raise HTTPException(status_code=404, detail="Machine not found")
+    get_company_membership(db, current_user, eq.company_id)
+    require_permission(db, current_user, eq.company_id, "equipment:edit")
+    day = payload.check_date
+    _not_future(day, "check")
+    dep = _deployment_on(db, eq.id, day)
+    site = dep.project_id if dep else None
+    present = set(payload.present_ids)
+    result = {"checked": 0, "missing": [], "found": [], "left_in_yard": [], "taken_from_yard": []}
+
+    for t in db.query(EquipmentTool).filter(
+        EquipmentTool.equipment_id == eq.id, EquipmentTool.status.in_(("ok", "missing")),
+    ).all():
+        if t.id in present:
+            if t.status == "missing":
+                t.status, t.missing_since, t.missing_at_project_id = "ok", None, None
+                _tool_event(db, t, "found", day, current_user, project_id=site)
+                result["found"].append(_tool_label(t))
+            t.last_checked_on = day
+            result["checked"] += 1
+        elif t.status == "ok":
+            if site is None:
+                t.equipment_id = None
+                _tool_event(db, t, "moved", day, current_user, equipment_id=eq.id, note="Left in the yard")
+                result["left_in_yard"].append(_tool_label(t))
+            else:
+                t.status, t.missing_since, t.missing_at_project_id = "missing", day, site
+                _tool_event(db, t, "missing", day, current_user, project_id=site)
+                result["missing"].append(_tool_label(t))
+
+    # Tools from the yard that are going with the machine.
+    mine = {r[0] for r in db.query(EquipmentTool.id).filter(EquipmentTool.equipment_id == eq.id).all()}
+    for tid in present - mine:
+        t = db.query(EquipmentTool).filter(EquipmentTool.id == tid).first()
+        if not t or t.company_id != eq.company_id or t.status != "ok" or t.equipment_id is not None:
+            continue
+        t.equipment_id, t.last_checked_on = eq.id, day
+        _tool_event(db, t, "moved", day, current_user, note=f"Now with {eq.name} ({eq.code})")
+        result["taken_from_yard"].append(_tool_label(t))
+        result["checked"] += 1
+    db.commit()
+    return result
+
+
+@router.post("/tools/{tool_id}/found", response_model=ToolResponse)
+def tool_found(tool_id: uuid.UUID, payload: ToolFound, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    t = _editable_tool(db, tool_id, current_user)
+    _not_future(payload.found_on, "found")
+    if t.status not in ("missing", "lost"):
+        raise HTTPException(status_code=400, detail=f"{_tool_label(t)} is not missing.")
+    eq = _machine_for_tool(db, t.company_id, payload.equipment_id)
+    where = t.missing_at_project_id
+    # Found after a write-off: the loss charged to the site goes away with it.
+    t.status, t.missing_since, t.missing_at_project_id, t.lost_on = "ok", None, None, None
+    t.equipment_id = eq.id if eq else None
+    t.last_checked_on = payload.found_on
+    _tool_event(db, t, "found", payload.found_on, current_user, project_id=where,
+                note=f"Back with {eq.name} ({eq.code})" if eq else "Back in the yard")
+    db.commit()
+    db.refresh(t)
+    return _tool_views(db, [t])[0]
+
+
+@router.post("/tools/{tool_id}/write-off", response_model=ToolResponse)
+def tool_write_off(tool_id: uuid.UUID, payload: ToolWriteOff, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Written off as lost: its value is charged to the site where it went missing."""
+    t = _editable_tool(db, tool_id, current_user)
+    _not_future(payload.lost_on, "write-off")
+    if t.status == "lost":
+        raise HTTPException(status_code=400, detail=f"{_tool_label(t)} is already written off.")
+    if t.status == "scrapped":
+        raise HTTPException(status_code=400, detail=f"{_tool_label(t)} is scrapped.")
+    if t.status == "ok":
+        # Lost without a check first: it went missing where its machine is.
+        dep = _deployment_on(db, t.equipment_id, payload.lost_on) if t.equipment_id else None
+        t.missing_at_project_id = dep.project_id if dep else None
+        t.missing_since = payload.lost_on
+    if t.missing_since and payload.lost_on < t.missing_since:
+        raise HTTPException(status_code=400, detail=(
+            f"{_tool_label(t)} went missing on {_fmt_day(t.missing_since)}. It cannot be written off before that."))
+    t.status, t.lost_on = "lost", payload.lost_on
+    lost_with = t.equipment_id
+    t.equipment_id = None
+    _tool_event(db, t, "lost", payload.lost_on, current_user, project_id=t.missing_at_project_id,
+                equipment_id=lost_with, note=payload.note)
+    db.commit()
+    db.refresh(t)
+    return _tool_views(db, [t])[0]
+
+
+@router.post("/tools/{tool_id}/scrap", response_model=ToolResponse)
+def tool_scrap(tool_id: uuid.UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Worn out and thrown away: no longer counted, and no site is charged."""
+    t = _editable_tool(db, tool_id, current_user)
+    if t.status not in ("ok",):
+        raise HTTPException(status_code=400, detail=(
+            f"{_tool_label(t)} is {t.status}. Only a tool that is in hand can be scrapped."))
+    was_with = t.equipment_id
+    t.status, t.equipment_id = "scrapped", None
+    _tool_event(db, t, "scrapped", _today_ist(), current_user, equipment_id=was_with)
+    db.commit()
+    db.refresh(t)
+    return _tool_views(db, [t])[0]
+
+
+@router.delete("/tools/{tool_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_tool(tool_id: uuid.UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    t = _editable_tool(db, tool_id, current_user)
+    if t.status in ("lost", "missing"):
+        raise HTTPException(status_code=409, detail=(
+            f"{_tool_label(t)} is {'written off' if t.status == 'lost' else 'missing'}, "
+            "and that is part of the site's record. Mark it found instead, or leave it."))
+    log_deletion(
+        db, company_id=t.company_id, entity_type="equipment_tool", entity_id=t.id,
+        summary=f"Tool: {_tool_label(t)}",
+        deleted_by=current_user.name or current_user.email or "Unknown",
+    )
+    db.delete(t)
+    db.commit()
+
+
+@router.get("/{company_id}/tool-events", response_model=List[ToolEventResponse])
+def list_tool_events(
+    company_id: uuid.UUID,
+    project_id: Optional[uuid.UUID] = None,
+    tool_id: Optional[uuid.UUID] = None,
+    date_from: Optional[date] = None,
+    date_to: Optional[date] = None,
+    limit: int = Query(500, ge=1, le=2000),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    _: None = Depends(verify_company_access),
+):
+    q = db.query(EquipmentToolEvent).filter(EquipmentToolEvent.company_id == company_id)
+    allowed = project_ids_for_user(db, current_user, company_id)
+    if allowed is not None:
+        q = q.filter(EquipmentToolEvent.project_id.in_(allowed or [uuid.uuid4()]))
+    if project_id:
+        q = q.filter(EquipmentToolEvent.project_id == project_id)
+    if tool_id:
+        q = q.filter(EquipmentToolEvent.tool_id == tool_id)
+    if date_from:
+        q = q.filter(EquipmentToolEvent.event_date >= date_from)
+    if date_to:
+        q = q.filter(EquipmentToolEvent.event_date <= date_to)
+    events = q.order_by(EquipmentToolEvent.event_date.desc(), EquipmentToolEvent.created_at.desc()).limit(limit).all()
+    if not events:
+        return []
+    tools = {t.id: t for t in db.query(EquipmentTool).filter(EquipmentTool.id.in_({e.tool_id for e in events})).all()}
+    eqs = {e.id: e for e in db.query(Equipment).filter(Equipment.id.in_({e.equipment_id for e in events if e.equipment_id})).all()}
+    names = {p.id: p.name for p in db.query(Project).filter(Project.id.in_({e.project_id for e in events if e.project_id})).all()}
+    out = []
+    for e in events:
+        t = tools.get(e.tool_id)
+        eq = eqs.get(e.equipment_id)
+        out.append(ToolEventResponse(
+            id=e.id, tool_id=e.tool_id, tool_name=_tool_label(t) if t else "Tool",
+            tool_value=float(t.value or 0) if t else 0.0, event=e.event, event_date=e.event_date,
+            equipment_id=e.equipment_id, equipment_name=f"{eq.name} ({eq.code})" if eq else None,
+            project_id=e.project_id, project_name=names.get(e.project_id), note=e.note, created_by=e.created_by,
+        ))
+    return out

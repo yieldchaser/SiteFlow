@@ -26,7 +26,35 @@ export interface Equipment {
   month_hours?: number | null;
   last_log_date?: string | null;
   last_log_status?: string | null;
+  tools_count?: number;
+  tools_missing?: number;
 }
+
+/** A tool or attachment kept with a machine (kelly bar, auger, bucket...). */
+export interface Tool {
+  id: string;
+  equipment_id: string | null;
+  equipment_name: string | null;
+  equipment_code: string | null;
+  where_project_id: string | null;
+  where: string;
+  name: string;
+  tool_type: string | null;
+  size: string | null;
+  tag_number: string | null;
+  value: number;
+  status: "ok" | "missing" | "lost" | "scrapped";
+  missing_since: string | null;
+  missing_at_project_id: string | null;
+  missing_at: string | null;
+  lost_on: string | null;
+  last_checked_on: string | null;
+  notes: string | null;
+}
+
+/** "Auger 600 mm (A-07)": the tag tells two augers apart. */
+export const toolLabel = (t: { name: string; tag_number?: string | null }): string =>
+  `${t.name}${t.tag_number ? ` (${t.tag_number})` : ""}`;
 
 export interface SiteOption {
   id: string;
@@ -286,12 +314,14 @@ export interface MachineCardProps {
   onLog: (eq: Equipment) => void;
   onEdit: (eq: Equipment) => void;
   onService: (eq: Equipment) => void;
+  /** Opens the machine's tools and attachments. */
+  onTools?: (eq: Equipment) => void;
   onPhotoSaved: (message: string) => void;
   onPhotoError: (message: string) => void;
 }
 
 export function MachineCard({
-  eq, serviceOverdue, canMove, onSend, onMove, onYard, onLog, onEdit, onService, onPhotoSaved, onPhotoError,
+  eq, serviceOverdue, canMove, onSend, onMove, onYard, onLog, onEdit, onService, onTools, onPhotoSaved, onPhotoError,
 }: MachineCardProps) {
   const { saving, run } = useSaving();
   const chip = statusChip(eq);
@@ -345,6 +375,7 @@ export function MachineCard({
           {onSite && eq.status === "maintenance" && <Badge tone="warning" icon="wrench">Service due</Badge>}
           {serviceOverdue && <Badge tone="danger" icon="warning">Service overdue</Badge>}
           {eq.last_log_status === "breakdown" && <Badge tone="danger" icon="warning" className="uppercase font-bold">Breakdown</Badge>}
+          {(eq.tools_missing || 0) > 0 && <Badge tone="danger" icon="warning">{eq.tools_missing} {eq.tools_missing === 1 ? "tool" : "tools"} missing</Badge>}
         </div>
 
         <div className="text-xs">
@@ -409,6 +440,11 @@ export function MachineCard({
           <button type="button" onClick={() => onService(eq)} className={quiet}>
             <Icon name="wrench" className="w-3 h-3" /> Service / repair
           </button>
+          {onTools && (
+            <button type="button" onClick={() => onTools(eq)} className={quiet}>
+              <Icon name="tool" className="w-3 h-3" /> Tools ({eq.tools_count || 0})
+            </button>
+          )}
         </div>
       </div>
     </div>

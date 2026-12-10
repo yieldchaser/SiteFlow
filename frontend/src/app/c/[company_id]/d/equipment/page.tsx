@@ -20,6 +20,7 @@ import {
 } from "./shared";
 import { BackToYardModal, DailyLogModal, MachineFormModal, SendToSiteModal, ServiceModal, type ServiceInitial } from "./Modals";
 import { DieselList, LogBook, ServiceList, SiteHistory } from "./Lists";
+import { MachineToolsModal, ToolFormModal, ToolsTab } from "./Tools";
 
 interface EquipmentExpenseBill {
   id: string;
@@ -32,7 +33,7 @@ interface EquipmentExpenseBill {
   terms?: string | null;
 }
 
-type TabId = "fleet" | "assets" | "timeline" | "logbook" | "fuel" | "maintenance" | "expenses";
+type TabId = "fleet" | "tools" | "assets" | "timeline" | "logbook" | "fuel" | "maintenance" | "expenses";
 type FleetFilter = "all" | "site" | "yard" | "service" | "idle";
 
 type ModalState =
@@ -41,6 +42,8 @@ type ModalState =
   | { kind: "log"; eq: Equipment }
   | { kind: "service"; initial?: ServiceInitial }
   | { kind: "edit"; eq: Equipment | null }
+  | { kind: "tools"; eq: Equipment }
+  | { kind: "addTool"; eq: Equipment }
   | null;
 
 const FILTERS: { id: FleetFilter; label: string }[] = [
@@ -252,6 +255,7 @@ export default function EquipmentTrackingPage() {
           <SegmentedTabs
             tabs={[
               { id: "fleet", icon: <Icon name="tractor" className="w-3.5 h-3.5" />, label: "Machines" },
+              { id: "tools", icon: <Icon name="tool" className="w-3.5 h-3.5" />, label: "Tools & attachments" },
               { id: "assets", icon: <Icon name="briefcase" className="w-3.5 h-3.5" />, label: "Company Assets" },
               { id: "logbook", icon: <Icon name="clipboard" className="w-3.5 h-3.5" />, label: "Log book" },
               { id: "timeline", icon: <Icon name="site" className="w-3.5 h-3.5" />, label: "Site history" },
@@ -351,6 +355,7 @@ export default function EquipmentTrackingPage() {
                               onLog={(m) => setModal({ kind: "log", eq: m })}
                               onEdit={(m) => setModal({ kind: "edit", eq: m })}
                               onService={(m) => setModal({ kind: "service", initial: { equipmentId: m.id } })}
+                              onTools={(m) => setModal({ kind: "tools", eq: m })}
                               onPhotoSaved={afterChange}
                               onPhotoError={setError}
                             />
@@ -360,6 +365,20 @@ export default function EquipmentTrackingPage() {
                     </>
                   )}
                 </div>
+              )}
+
+              {activeTab === "tools" && (
+                <ToolsTab
+                  companyId={companyId}
+                  machines={fleet}
+                  refreshKey={refreshKey}
+                  onChanged={(m) => {
+                    setError("");
+                    setNotice(m);
+                    void loadFleet();
+                  }}
+                  onError={setError}
+                />
               )}
 
               {activeTab === "logbook" && (
@@ -494,6 +513,19 @@ export default function EquipmentTrackingPage() {
       {modal?.kind === "log" && <DailyLogModal eq={modal.eq} onClose={() => setModal(null)} onDone={afterChange} />}
       {modal?.kind === "service" && (
         <ServiceModal machines={fleet} initial={modal.initial} onClose={() => setModal(null)} onDone={afterChange} />
+      )}
+      {modal?.kind === "tools" && (
+        <MachineToolsModal eq={modal.eq} onClose={() => setModal(null)} onDone={afterChange} onAddTool={(m) => setModal({ kind: "addTool", eq: m })} />
+      )}
+      {modal?.kind === "addTool" && (
+        <ToolFormModal
+          companyId={companyId}
+          tool={null}
+          machines={fleet}
+          presetMachineId={modal.eq.id}
+          onClose={() => setModal({ kind: "tools", eq: modal.eq })}
+          onDone={(m) => { setNotice(m); setRefreshKey((k) => k + 1); void loadFleet(); setModal({ kind: "tools", eq: modal.eq }); }}
+        />
       )}
       {modal?.kind === "edit" && (
         <MachineFormModal companyId={companyId} eq={modal.eq} onClose={() => setModal(null)} onDone={afterChange} />

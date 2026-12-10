@@ -19,6 +19,7 @@ import {
   type DailyLog, type Deployment, type Equipment, type FuelLog, type MaintenanceItem, type SiteOption,
 } from "../../../d/equipment/shared";
 import { BackToYardModal, DailyLogModal, MachineFormModal, SendToSiteModal, ServiceModal, type ServiceInitial } from "../../../d/equipment/Modals";
+import { MachineToolsModal, ToolFormModal } from "../../../d/equipment/Tools";
 import { DieselList, LogBook, ServiceList, SiteHistory } from "../../../d/equipment/Lists";
 
 interface EquipmentExpenseBill {
@@ -41,6 +42,8 @@ type ModalState =
   | { kind: "log"; eq: Equipment }
   | { kind: "service"; initial?: ServiceInitial }
   | { kind: "edit"; eq: Equipment | null }
+  | { kind: "tools"; eq: Equipment }
+  | { kind: "addTool"; eq: Equipment }
   | null;
 
 // Plant and machinery a piling, marine and roads contractor runs.
@@ -281,6 +284,7 @@ export default function EquipmentTrackingPage() {
                           onLog={(m) => setModal({ kind: "log", eq: m })}
                           onEdit={(m) => setModal({ kind: "edit", eq: m })}
                           onService={(m) => setModal({ kind: "service", initial: { equipmentId: m.id } })}
+                          onTools={(m) => setModal({ kind: "tools", eq: m })}
                           onPhotoSaved={afterChange}
                           onPhotoError={setError}
                         />
@@ -427,6 +431,19 @@ export default function EquipmentTrackingPage() {
       {modal?.kind === "log" && <DailyLogModal eq={modal.eq} onClose={() => setModal(null)} onDone={afterChange} />}
       {modal?.kind === "service" && (
         <ServiceModal machines={modal.initial?.equipmentId ? fleet : siteMachines} initial={modal.initial} onClose={() => setModal(null)} onDone={afterChange} />
+      )}
+      {modal?.kind === "tools" && (
+        <MachineToolsModal eq={modal.eq} onClose={() => setModal(null)} onDone={afterChange} onAddTool={(m) => setModal({ kind: "addTool", eq: m })} />
+      )}
+      {modal?.kind === "addTool" && (
+        <ToolFormModal
+          companyId={companyId}
+          tool={null}
+          machines={fleet}
+          presetMachineId={modal.eq.id}
+          onClose={() => setModal({ kind: "tools", eq: modal.eq })}
+          onDone={() => setModal({ kind: "tools", eq: modal.eq })}
+        />
       )}
       {modal?.kind === "edit" && (
         <MachineFormModal companyId={companyId} eq={modal.eq} onClose={() => setModal(null)} onDone={afterChange} />

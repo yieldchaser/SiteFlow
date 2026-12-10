@@ -15,6 +15,8 @@ machine hours recorded on the deployment.
   invent (R2-358a), and the omission is logged.
 - A completed service or repair with a cost is charged to the site the machine
   was working on that day. A machine sitting in the yard charges no site.
+- A tool or attachment written off as lost is charged, at its value, to the
+  site where it went missing. One lost in the yard charges no site.
 """
 import logging
 from datetime import datetime, timezone
@@ -22,7 +24,7 @@ from datetime import datetime, timezone
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.models import Equipment, EquipmentDailyLog, EquipmentDeployment, MaintenanceSchedule
+from app.models import Equipment, EquipmentDailyLog, EquipmentDeployment, EquipmentTool, MaintenanceSchedule
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +102,16 @@ def owned_deployment_cost(db: Session, project_id) -> float:
             )
             continue
         total += round(max(0.0, deployment_hours(dep, logged) * rate), 2)
-    return round(total + repair_cost_on_site(db, project_id), 2)
+    return round(total + repair_cost_on_site(db, project_id) + tool_loss_on_site(db, project_id), 2)
+
+
+def tool_loss_on_site(db: Session, project_id) -> float:
+    """Tools written off as lost after going missing at this site."""
+    total = db.query(func.coalesce(func.sum(EquipmentTool.value), 0)).filter(
+        EquipmentTool.missing_at_project_id == project_id,
+        EquipmentTool.status == "lost",
+    ).scalar()
+    return round(float(total or 0), 2)
 
 
 def site_on(db: Session, equipment_id, when) -> object:

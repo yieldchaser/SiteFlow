@@ -1209,6 +1209,47 @@ class EquipmentDailyLog(Base):
     created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
 
 
+class EquipmentTool(Base):
+    """A tool or attachment kept with a machine: kelly bar, auger, drilling
+    bucket, casing, chisel, tremie pipe. Expensive and easy to lose.
+
+    It goes wherever its machine goes; with no machine it is in the yard.
+    A tool written off as lost is charged to the site where it went missing.
+    """
+    __tablename__ = "equipment_tools"
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False)
+    equipment_id = Column(UUID(as_uuid=True), ForeignKey("equipment.id", ondelete="SET NULL"), nullable=True)
+    name = Column(String(255), nullable=False)
+    tool_type = Column(String(100), nullable=True)
+    size = Column(String(50), nullable=True)
+    tag_number = Column(String(100), nullable=True)
+    value = Column(Numeric(14, 2), default=0, nullable=False)
+    status = Column(String(20), default="ok", nullable=False)  # ok, missing, lost, scrapped
+    missing_since = Column(Date, nullable=True)
+    missing_at_project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id", ondelete="SET NULL"), nullable=True)
+    lost_on = Column(Date, nullable=True)
+    last_checked_on = Column(Date, nullable=True)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class EquipmentToolEvent(Base):
+    """A tool's history: added, checked, missing, found, written off, moved."""
+    __tablename__ = "equipment_tool_events"
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False)
+    tool_id = Column(UUID(as_uuid=True), ForeignKey("equipment_tools.id", ondelete="CASCADE"), nullable=False)
+    event = Column(String(20), nullable=False)
+    event_date = Column(Date, nullable=False)
+    equipment_id = Column(UUID(as_uuid=True), ForeignKey("equipment.id", ondelete="SET NULL"), nullable=True)
+    project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id", ondelete="SET NULL"), nullable=True)
+    note = Column(Text, nullable=True)
+    created_by = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
+
+
 class FuelLog(Base):
     """Fuel refilling logs for heavy machinery to compute burn rates."""
     __tablename__ = "equipment_fuel_logs"

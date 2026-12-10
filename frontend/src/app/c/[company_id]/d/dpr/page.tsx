@@ -69,6 +69,17 @@ interface MachineDay {
   diesel_litres?: number;
 }
 
+// A machine's tool that went missing, was found or written off at a site.
+interface ToolDay {
+  id: string;
+  tool_id: string;
+  tool_name: string;
+  event: string;
+  event_date: string;
+  equipment_name?: string | null;
+  project_id: string | null;
+}
+
 // The calendar day of a report as the site sees it (local time), YYYY-MM-DD.
 const localDay = (iso: string) => {
   const d = new Date(iso);
@@ -388,6 +399,7 @@ export default function DPRPage() {
 
   // Machines that worked on each site and day, from the machine log book.
   const [machineDays, setMachineDays] = useState<MachineDay[]>([]);
+  const [toolDays, setToolDays] = useState<ToolDay[]>([]);
   useEffect(() => {
     // With no reports there is nothing to show machines against.
     if (!companyId || logs.length === 0) return;
@@ -399,6 +411,13 @@ export default function DPRPage() {
       .then((r) => (r.ok ? r.json() : []))
       .then((rows: MachineDay[]) => { if (!cancelled) setMachineDays(Array.isArray(rows) ? rows : []); })
       .catch(() => { if (!cancelled) setMachineDays([]); });
+    // Tools that went missing, turned up or were written off at the site.
+    fetch(`${getApiHost()}/apis/v3/equipment/${companyId}/tool-events?${qs}`, { headers: authHeaders() })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((rows: ToolDay[]) => {
+        if (!cancelled) setToolDays((Array.isArray(rows) ? rows : []).filter((e) => ["missing", "found", "lost"].includes(e.event) && e.project_id));
+      })
+      .catch(() => { if (!cancelled) setToolDays([]); });
     return () => { cancelled = true; };
   }, [companyId, projectId, viewAll, logs]);
   // A site files one report per activity; its machines are shown once, on
@@ -414,6 +433,19 @@ export default function DPRPage() {
     return machineDays.filter((m) => `${m.project_id}|${m.log_date}` === key);
   };
   const machineWord: Record<string, string> = { worked: "worked", idle: "idle", breakdown: "breakdown" };
+  const toolsFor = (log: DPRLog) => {
+    const key = `${log.project_id || projectId}|${localDay(log.dpr_date)}`;
+    if (machinesShownOn.get(key) !== log.id) return [];
+    // Newest first: a tool missing then written off the same day shows once,
+    // as written off.
+    const seen = new Set<string>();
+    return toolDays.filter((t) => {
+      if (`${t.project_id}|${t.event_date}` !== key || seen.has(t.tool_id)) return false;
+      seen.add(t.tool_id);
+      return true;
+    });
+  };
+  const toolWord: Record<string, string> = { missing: "Tool missing", found: "Tool found", lost: "Tool written off" };
 
   // Every report of the most recent day: a site files one per activity.
   const latestDayLogs = logs.length > 0 ? logs.filter((l) => l.dpr_date.slice(0, 10) === logs[0].dpr_date.slice(0, 10)) : [];
@@ -632,6 +664,18 @@ export default function DPRPage() {
                             >
                               {m.equipment_name}{m.equipment_code ? ` (${m.equipment_code})` : ""}: {m.work_status === "worked" ? `${fmtQty(m.hours_worked)} h` : machineWord[m.work_status] || m.work_status}
                               {m.diesel_litres ? ` · ${fmtQty(m.diesel_litres)} L diesel` : ""}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {toolsFor(log).length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {toolsFor(log).map((t) => (
+                            <span
+                              key={t.id}
+                              className={`px-2 py-0.5 rounded border text-[10px] font-bold ${t.event === "found" ? "bg-success/10 text-success border-success/20" : "bg-danger/10 text-danger border-danger/20"}`}
+                            >
+                              {toolWord[t.event] || t.event}: {t.tool_name}{t.equipment_name ? `, ${t.equipment_name}` : ""}
                             </span>
                           ))}
                         </div>

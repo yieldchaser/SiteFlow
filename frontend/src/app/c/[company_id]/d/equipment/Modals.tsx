@@ -6,6 +6,7 @@ import {
   BTN_GHOST, BTN_PRIMARY, INPUT, ErrorLine, Field, Modal, apiCall, dayOnly, hoursText, isHired, isOnSite, machineLabel, numOrNull,
   uploadPhoto, useSaving, type DailyLog, type Equipment, type SiteOption, type WorkStatus,
 } from "./shared";
+import { ToolTicks, saveToolCheck, useMachineTools } from "./Tools";
 
 // ─── Send to site / Move to another site ─────────────────────────────────────
 
@@ -33,6 +34,8 @@ export function SendToSiteModal({
   const choices = sites.filter((s) => s.id !== cur?.current_project_id);
   const site = sites.find((s) => s.id === siteId);
   const meterRequired = moving && cur?.last_meter != null;
+  // The machine's tools go with it; unticked ones are left behind.
+  const { tools, ticked, toggle } = useMachineTools(cur);
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -47,9 +50,17 @@ export function SendToSiteModal({
       const body: Record<string, unknown> = { project_id: siteId, start_date: start };
       if (meterNum !== null) body.start_meter = meterNum;
       if (remarks.trim()) body.remarks = remarks.trim();
+      // Tick off the tools before the move, while the machine is still where
+      // it was: one left behind is missing there (or stays in the yard).
+      let toolNote = "";
+      if (tools && tools.length > 0) {
+        const c = await saveToolCheck(cur, when.slice(0, 10), ticked);
+        if (c.error) return setError(c.error);
+        toolNote = c.summary ? ` ${c.summary}` : "";
+      }
       const r = await apiCall(`/equipment/${cur.id}/deploy`, "POST", body);
       if (!r.ok) return setError(r.error);
-      onDone(moving ? `${machineLabel(cur)} moved to ${site?.name || "the new site"}.` : `${machineLabel(cur)} sent to ${site?.name || "the site"}.`);
+      onDone((moving ? `${machineLabel(cur)} moved to ${site?.name || "the new site"}.` : `${machineLabel(cur)} sent to ${site?.name || "the site"}.`) + toolNote);
     });
   };
 
@@ -92,6 +103,16 @@ export function SendToSiteModal({
             {machineLabel(cur)} will leave {cur.current_project_name || "its current site"} at this reading and start at {site?.name || "the new site"}.
           </p>
         )}
+        {cur && tools && tools.length > 0 && (
+          <Field label="Tools going with it">
+            <ToolTicks
+              tools={tools}
+              ticked={ticked}
+              toggle={toggle}
+              uncheckedMeans={moving ? `They will be marked missing at ${cur.current_project_name || "the old site"}.` : "They will stay in the yard."}
+            />
+          </Field>
+        )}
         <Field label="Remarks (optional)">
           <input type="text" value={remarks} onChange={(e) => setRemarks(e.target.value)} className={INPUT} />
         </Field>
@@ -114,6 +135,7 @@ export function BackToYardModal({ eq, onClose, onDone }: { eq: Equipment; onClos
   const [hours, setHours] = useState("");
   const [remarks, setRemarks] = useState("");
   const [error, setError] = useState("");
+  const { tools, ticked, toggle } = useMachineTools(eq);
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -128,9 +150,15 @@ export function BackToYardModal({ eq, onClose, onDone }: { eq: Equipment; onClos
       if (meterNum !== null) body.end_meter = meterNum;
       if (hoursNum !== null) body.hours_used = hoursNum;
       if (remarks.trim()) body.remarks = remarks.trim();
+      let toolNote = "";
+      if (tools && tools.length > 0) {
+        const c = await saveToolCheck(eq, when.slice(0, 10), ticked);
+        if (c.error) return setError(c.error);
+        toolNote = c.summary ? ` ${c.summary}` : "";
+      }
       const r = await apiCall(`/equipment/deployments/${eq.current_deployment_id}/return`, "PATCH", body);
       if (!r.ok) return setError(r.error);
-      onDone(`${machineLabel(eq)} is back in the yard.`);
+      onDone(`${machineLabel(eq)} is back in the yard.${toolNote}`);
     });
   };
 
@@ -150,6 +178,12 @@ export function BackToYardModal({ eq, onClose, onDone }: { eq: Equipment; onClos
         <Field label="Hours worked on this site (optional)" hint="Leave empty to work it out from the meter.">
           <input type="number" inputMode="decimal" min="0" step="any" value={hours} onChange={(e) => setHours(e.target.value)} className={INPUT} />
         </Field>
+        {tools && tools.length > 0 && (
+          <Field label="Tools coming back with it">
+            <ToolTicks tools={tools} ticked={ticked} toggle={toggle}
+              uncheckedMeans={`They will be marked missing at ${eq.current_project_name || "the site"}.`} />
+          </Field>
+        )}
         <Field label="Remarks (optional)">
           <input type="text" value={remarks} onChange={(e) => setRemarks(e.target.value)} className={INPUT} />
         </Field>
