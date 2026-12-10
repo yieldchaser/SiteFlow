@@ -1262,6 +1262,9 @@ class TransactionRow(BaseModel):
     balance_due: float = 0.0
     # How a payment moved (cash, bank transfer, UPI, cheque); empty for bills.
     mode: str = ""
+    # The library party this entry belongs to, so the Party tab can list one
+    # party's bills and payments. None for walk-in or unlinked entries.
+    party_id: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -1324,6 +1327,22 @@ def get_company_transactions(
             return "Walk-in Party"
         return party_names.get(team_id, "Unknown Party")
 
+    # team id -> library party id, from the explicit link first, then by name
+    # (the same fallback _company_party_team_ids uses). Two queries in all.
+    library_parties = db.query(LibraryParty.id, LibraryParty.name).filter(LibraryParty.company_id == company_id).all()
+    party_id_by_name = {(n or "").strip().lower(): str(i) for i, n in library_parties}
+    party_id_by_team = {
+        t_id: str(lp_id)
+        for t_id, lp_id in db.query(CompanyTeam.id, CompanyTeam.library_party_id).filter(
+            CompanyTeam.company_id == company_id, CompanyTeam.library_party_id.isnot(None)
+        ).all()
+    }
+
+    def library_party_id(team_id, name):
+        if not team_id:
+            return None
+        return party_id_by_team.get(team_id) or party_id_by_name.get((name or "").strip().lower())
+
     for b in bills:
         party = party_name(b.party_company_user_id)
         payable = float(b.total_payable or 0.0)
@@ -1364,6 +1383,7 @@ def get_company_transactions(
             approval=b.approval_flag or "pending",
             paid_amount=paid,
             balance_due=outstanding,
+            party_id=library_party_id(b.party_company_user_id, party),
         ))
 
     for p in payments:
@@ -1391,6 +1411,7 @@ def get_company_transactions(
             paid_amount=amt,
             balance_due=float(p.unsettled_amount or 0.0),
             mode=p.payment_method or "",
+            party_id=library_party_id(p.party_company_user_id, party),
         ))
 
     # Company balance = cash wallet + all bank account balances

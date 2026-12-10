@@ -46,6 +46,9 @@ interface Transaction {
 
 // The fields the transaction list reads to label a row.
 type TxnRowLite = { status?: string; kind?: string; type?: string; details?: string; mode?: string; ref?: string };
+// A transaction row as the party statement reads it.
+type StatementRow = TxnRowLite & { date?: string; amount?: number; balance_due?: number; project_name?: string; party_id?: string | null };
+type StatementParty = { id: string; name: string; party_type?: string; party_id_custom?: string; phone?: string; to_pay?: number; to_receive?: number; advance_paid?: number; advance_received?: number };
 
 interface LedgerEntry {
   id: string;
@@ -330,6 +333,8 @@ export default function FinancePage() {
 
   // Party sub-tab states
   const [partySearchQuery, setPartySearchQuery] = useState("");
+  // The party whose bills and payments are open in the statement drawer.
+  const [statementParty, setStatementParty] = useState<StatementParty | null>(null);
 
   const fetchData = async () => {
     try {
@@ -1955,7 +1960,7 @@ export default function FinancePage() {
                       </tr>
                     )}
                     {filteredParties.map(p => (
-                      <tr key={String(p.id)} className="hover:bg-elevated/40 transition-all">
+                      <tr key={String(p.id)} className="hover:bg-elevated/40 transition-all cursor-pointer" title="See this party's bills and payments" onClick={() => setStatementParty(p)}>
                         <td className="p-3">
                           <div className="flex items-center gap-3">
                             <div className="h-8 w-8 rounded-full bg-primary/10 text-primary font-bold flex items-center justify-center text-xs">
@@ -2670,6 +2675,88 @@ export default function FinancePage() {
           </PageShell>
         </div>
       </div>
+
+      {/* ── Party Statement Drawer ── */}
+      {statementParty && (() => {
+        const sp = statementParty;
+        const rows = ((txnSummary.transactions || []) as StatementRow[])
+          .filter((t) => String(t.party_id || "") === String(sp.id))
+          .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+        const REVENUE = ["Sales Invoice", "Material Sales"];
+        const sumOf = (pred: (t: StatementRow) => boolean) => rows.filter(pred).reduce((acc, t) => acc + Number(t.amount || 0), 0);
+        const billedTo = sumOf((t) => t.kind === "bill" && REVENUE.includes(t.type || ""));
+        const billedBy = sumOf((t) => t.kind === "bill" && !REVENUE.includes(t.type || ""));
+        const received = sumOf((t) => t.type === "Payment In");
+        const paidOut = sumOf((t) => t.type === "Payment Out");
+        const exportStatement = () => {
+          downloadCsv(
+            `statement-${(sp.name || "party").replace(/[^a-z0-9]+/gi, "-").toLowerCase()}-${todayLocalISO()}.csv`,
+            ["Date", "Entry", "Reference", "Details", "Site", "Amount", "Status"],
+            rows.map((t) => [t.date || "", t.type || "", t.ref || "", t.details || "", t.project_name || "", csvMoney(t.amount || 0), t.status || ""]),
+          );
+        };
+        return (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-end" onClick={() => setStatementParty(null)}>
+            <div className="bg-background border-l border-border-custom w-full max-w-2xl h-full shadow-2xl flex flex-col overflow-hidden text-xs" onClick={(e) => e.stopPropagation()}>
+              <div className="px-6 py-4 border-b border-border-custom flex items-start justify-between gap-3">
+                <div>
+                  <span className="text-[9px] uppercase tracking-wider font-extrabold text-primary">Party statement</span>
+                  <h2 className="text-base font-extrabold text-foreground mt-1">{sp.name}</h2>
+                  <div className="text-[11px] text-muted mt-0.5">{[sp.party_type, sp.party_id_custom, sp.phone].filter(Boolean).join(" · ")}</div>
+                </div>
+                <button onClick={() => setStatementParty(null)} className="text-muted hover:text-foreground cursor-pointer inline-flex items-center gap-1"><Icon name="close" className="w-4 h-4" /> Close</button>
+              </div>
+              <div className="px-6 py-4 border-b border-border-custom grid grid-cols-2 md:grid-cols-4 gap-3">
+                <div><span className="text-muted block uppercase text-[9px] tracking-wider">We have to pay</span><strong className="text-danger text-sm">{inr(sp.to_pay || 0)}</strong></div>
+                <div><span className="text-muted block uppercase text-[9px] tracking-wider">We have to receive</span><strong className="text-warning text-sm">{inr(sp.to_receive || 0)}</strong></div>
+                <div><span className="text-muted block uppercase text-[9px] tracking-wider">Advance paid</span><strong className="text-foreground text-sm">{inr(sp.advance_paid || 0)}</strong></div>
+                <div><span className="text-muted block uppercase text-[9px] tracking-wider">Advance received</span><strong className="text-foreground text-sm">{inr(sp.advance_received || 0)}</strong></div>
+              </div>
+              <div className="px-6 py-2 text-[11px] text-muted border-b border-border-custom">
+                {billedTo > 0 && <>Billed to them {inr(billedTo)} · </>}
+                {billedBy > 0 && <>Their bills {inr(billedBy)} · </>}
+                Received {inr(received)} · Paid {inr(paidOut)}
+              </div>
+              <div className="flex-1 overflow-y-auto">
+                {rows.length === 0 ? (
+                  <div className="p-8 text-center text-muted">
+                    {txnLoad === "loading" ? "Loading..." : "No bills or payments with this party yet."}
+                  </div>
+                ) : (
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-input/60 text-muted uppercase text-[10px] tracking-wider sticky top-0">
+                      <tr>
+                        <th className="p-3 font-semibold">Date</th>
+                        <th className="p-3 font-semibold">Entry</th>
+                        <th className="p-3 font-semibold text-right">Amount</th>
+                        <th className="p-3 font-semibold">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border-custom/40">
+                      {rows.map((t, i) => (
+                        <tr key={i} className="hover:bg-elevated/40 cursor-pointer" onClick={() => { setStatementParty(null); setSelectedVoucher(t as unknown as Transaction); }}>
+                          <td className="p-3 text-muted whitespace-nowrap">{t.date ? formatDate(t.date) : ""}</td>
+                          <td className="p-3">
+                            <div className="font-bold text-foreground">{formatLabel(t.type)}{t.kind === "bill" && t.ref ? ` ${t.ref}` : ""}</div>
+                            <div className="text-[10px] text-muted">{[t.kind === "payment" ? t.details : "", t.project_name].filter(Boolean).join(" · ")}</div>
+                            {t.kind === "bill" && Number(t.balance_due || 0) > 0 && <div className="text-[10px] text-warning">{inr(Number(t.balance_due || 0))} still due</div>}
+                          </td>
+                          <td className={`p-3 text-right font-bold whitespace-nowrap ${t.type === "Payment In" ? "text-success" : "text-foreground"}`}>{inr(t.amount || 0)}</td>
+                          <td className="p-3 text-[10px] uppercase font-bold text-muted">{String(t.status || "").toLowerCase() === "pending" || (t.kind === "payment" && !["approved", "auto_approved"].includes(String(t.status || "").toLowerCase())) ? "Waiting approval" : formatLabel(t.status)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+              <div className="px-6 py-3 border-t border-border-custom flex justify-between items-center">
+                <span className="text-[11px] text-muted">Click an entry to open it.</span>
+                <button onClick={exportStatement} disabled={rows.length === 0} className="px-3 py-1.5 border border-border-custom rounded text-xs font-bold text-foreground hover:bg-elevated disabled:opacity-40 cursor-pointer inline-flex items-center gap-1"><Icon name="arrow_down" className="w-3.5 h-3.5" /> Download statement</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ── Voucher Detail Drawer ── */}
       {selectedVoucher && (
