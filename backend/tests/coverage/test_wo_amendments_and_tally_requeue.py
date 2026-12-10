@@ -89,9 +89,11 @@ def test_amendments_screen_takes_the_work_order_from_the_link_and_has_no_json_bo
     assert 'search.get("wo")' in src
     assert "params.wo_id" not in src
     assert "JSON.parse" not in src and "(JSON)" not in src
-    for p in ("d/subcon/page.tsx", "p/[project_id]/subcon/page.tsx"):
-        s = (FRONT / p).read_text(encoding="utf-8")
-        assert "/d/subcon/work-orders/amendments?project=${projectId}&wo=${wo.id}" in s, p
+    s = (FRONT / "d" / "subcon" / "page.tsx").read_text(encoding="utf-8")
+    assert "/d/subcon/work-orders/amendments?project=${projectId}&wo=${wo.id}" in s
+    # The site's Subcon tab opens that same page rather than keeping a copy.
+    site = (FRONT / "p" / "[project_id]" / "subcon" / "page.tsx").read_text(encoding="utf-8")
+    assert "d/subcon?project=" in site
 
 
 def test_tally_lists_imported_records_to_put_back(client, db, make_tenant, auth_headers):

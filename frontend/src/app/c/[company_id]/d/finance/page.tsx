@@ -631,8 +631,11 @@ export default function FinancePage() {
   };
   const openNewVoucher = (type: string) => {
     setIsDropdownOpen(false);
+    // A subcontractor's running bill is raised against their work order on
+    // the Billing page. This used to open the Subcontractors page, which has
+    // no way to raise a bill.
     if (type === "Sub Con Bill") {
-      router.push(`/c/${companyId}/d/subcon`);
+      router.push(`/c/${companyId}/d/billing?tab=ra-bills&new=1`);
       return;
     }
     // Moving stock between sites is a stock movement, not a bill: the bill

@@ -50,6 +50,8 @@ router = APIRouter(
 class WOItemSchema(BaseModel):
     boq_item_id: Optional[UUID] = None
     task_id: Optional[UUID] = None
+    description: Optional[str] = Field(None, max_length=500)
+    unit: Optional[str] = Field(None, max_length=50)
     quantity: float = Field(..., ge=0)
     rate: float = Field(..., ge=0)
 
@@ -77,6 +79,8 @@ class WOResponseItem(BaseModel):
     id: UUID
     boq_item_id: Optional[UUID] = None
     task_id: Optional[UUID] = None
+    description: Optional[str] = None
+    unit: Optional[str] = None
     quantity: float
     rate: float
     amount: float
@@ -388,6 +392,8 @@ def get_work_orders(project_id: UUID, db: Session = Depends(get_db), _: None = D
                 id=i.id,
                 boq_item_id=i.boq_item_id,
                 task_id=i.task_id,
+                description=i.description,
+                unit=i.unit,
                 quantity=float(i.quantity),
                 rate=float(i.rate),
                 amount=float(i.amount) if i.amount else float(i.quantity * i.rate)
@@ -480,6 +486,8 @@ def create_work_order(req: WOCreateRequest, db: Session = Depends(get_db), curre
             wo_id=wo.id,
             boq_item_id=item.boq_item_id,
             task_id=item.task_id,
+            description=(item.description or "").strip() or None,
+            unit=(item.unit or "").strip() or None,
             quantity=item.quantity,
             rate=item.rate,
             amount=item.quantity * item.rate
@@ -492,6 +500,8 @@ def create_work_order(req: WOCreateRequest, db: Session = Depends(get_db), curre
                 id=db_item.id,
                 boq_item_id=db_item.boq_item_id,
                 task_id=db_item.task_id,
+                description=db_item.description,
+                unit=db_item.unit,
                 quantity=float(db_item.quantity),
                 rate=float(db_item.rate),
                 amount=float(db_item.amount)
@@ -575,6 +585,8 @@ def update_work_order(wo_id: UUID, req: WOUpdateRequest, db: Session = Depends(g
             wo_id=wo.id,
             boq_item_id=item.boq_item_id,
             task_id=item.task_id,
+            description=(item.description or "").strip() or None,
+            unit=(item.unit or "").strip() or None,
             quantity=item.quantity,
             rate=item.rate,
             amount=item.quantity * item.rate
@@ -587,6 +599,8 @@ def update_work_order(wo_id: UUID, req: WOUpdateRequest, db: Session = Depends(g
                 id=db_item.id,
                 boq_item_id=db_item.boq_item_id,
                 task_id=db_item.task_id,
+                description=db_item.description,
+                unit=db_item.unit,
                 quantity=float(db_item.quantity),
                 rate=float(db_item.rate),
                 amount=float(db_item.amount)
@@ -647,6 +661,8 @@ def cancel_work_order(wo_id: UUID, db: Session = Depends(get_db), current_user: 
             id=i.id,
             boq_item_id=i.boq_item_id,
             task_id=i.task_id,
+            description=i.description,
+            unit=i.unit,
             quantity=float(i.quantity),
             rate=float(i.rate),
             amount=float(i.amount) if i.amount else float(i.quantity * i.rate)
@@ -2067,6 +2083,12 @@ class SubcontractorListResponse(BaseModel):
     name: str
     gstin: Optional[str] = None
     phone: Optional[str] = None
+    # The rest of the party's details, so the directory can edit them in place.
+    email: Optional[str] = None
+    address: Optional[str] = None
+    bank_name: Optional[str] = None
+    account_number: Optional[str] = None
+    ifsc_code: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -2147,6 +2169,11 @@ def list_subcontractors(company_id: UUID, db: Session = Depends(get_db), _: None
             LibraryParty.name.label("party_name"),
             LibraryParty.tax_no,
             LibraryParty.phone,
+            LibraryParty.email,
+            LibraryParty.address,
+            LibraryParty.bank_name,
+            LibraryParty.account_number,
+            LibraryParty.ifsc_code,
         )
         .outerjoin(User, User.id == CompanyTeam.user_id)
         .outerjoin(LibraryParty, LibraryParty.id == CompanyTeam.library_party_id)
@@ -2169,6 +2196,11 @@ def list_subcontractors(company_id: UUID, db: Session = Depends(get_db), _: None
                 name=display_name,
                 gstin=r.tax_no,
                 phone=r.phone,
+                email=r.email,
+                address=r.address,
+                bank_name=r.bank_name,
+                account_number=r.account_number,
+                ifsc_code=r.ifsc_code,
             )
         )
     return res
@@ -2220,6 +2252,31 @@ def delete_subcontractor(team_id: UUID, db: Session = Depends(get_db), current_u
         raise HTTPException(status_code=404, detail="Subcontractor not found")
     get_company_membership(db, current_user, team.company_id)
     require_permission(db, current_user, team.company_id, "team:manage")
+
+    # A subcontractor with work orders, bills, payments or attendance is not
+    # removed. Removing one wiped their attendance and scorecards with it
+    # (those rows cascade), and failed outright once a work order existed.
+    m = models
+    used = {
+        "work order": db.query(m.WorkOrder).filter(m.WorkOrder.subcontractor_id == team.id).count(),
+        "bill": db.query(m.Bill).filter(m.Bill.party_company_user_id == team.id).count(),
+        "payment": db.query(m.Payment).filter(m.Payment.party_company_user_id == team.id).count(),
+        "payment request": db.query(m.PaymentRequest).filter(m.PaymentRequest.party_company_user_id == team.id).count(),
+        "debit or credit note": (
+            db.query(m.DebitNote).filter(m.DebitNote.party_company_user_id == team.id).count()
+            + db.query(m.CreditNote).filter(m.CreditNote.party_company_user_id == team.id).count()
+        ),
+        "day of attendance": db.query(m.SubcontractorAttendance).filter(m.SubcontractorAttendance.subcontractor_id == team.id).count(),
+    }
+    used = {k: v for k, v in used.items() if v}
+    if used:
+        who = resolve_party_name(db, team.id) or "This subcontractor"
+        plural = {"day of attendance": "days of attendance", "debit or credit note": "debit or credit notes"}
+        what = ", ".join(f"{n} {label if n == 1 else plural.get(label, label + 's')}" for label, n in used.items())
+        raise HTTPException(
+            status_code=409,
+            detail=f"{who} has {what}, so they cannot be removed. Their records stay linked to them.",
+        )
 
     from app.routers.delete_logs import log_deletion
     party_name = "Subcontractor"

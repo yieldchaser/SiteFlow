@@ -442,12 +442,13 @@ export function startHereCategory(companyId: string): HelpCategory {
           <>
             <Steps>
               <li>
-                In <L to="/d/subcon">Subcontractors</L>{" "}press + Sub Con Work Order. Choose the subcontractor and
-                enter the items, quantities and rates.
+                In <L to="/d/subcon">Subcontractors</L>, pick the site and press + New Work Order. Choose the
+                subcontractor, then describe each line of work (for example Boring 600 mm dia pile, per rmt) or tie it
+                to a BOQ item, with its quantity and rate.
               </li>
               <li>
-                Each time they claim work done, go to <L to="/d/billing">Billing &amp; Invoices</L>{" "}and press +
-                Submit RA Bill against that work order. Add TDS and retention as deductions. SiteFlow works out GST and
+                Each time they claim work done, press Raise bill next to that work order. It opens the RA bill in{" "}
+                <L to="/d/billing">Billing &amp; Invoices</L>{" "}with the subcontractor and order filled in. Add TDS and retention as deductions. SiteFlow works out GST and
                 shows the net payable.
               </li>
               <li>Approve the bill, then pay it as a Payment Out from the project&apos;s Transaction tab.</li>

@@ -664,6 +664,10 @@ class WorkOrderItem(Base):
     wo_id = Column(UUID(as_uuid=True), ForeignKey("work_orders.id", ondelete="CASCADE"), nullable=False)
     boq_item_id = Column(UUID(as_uuid=True), ForeignKey("boq_items.id", ondelete="SET NULL"), nullable=True)
     task_id = Column(UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True)
+    # What the line pays for when it points at no BOQ item or task, e.g.
+    # "Boring 600 mm dia" in "rmt". Migration 20261210_000004.
+    description = Column(String, nullable=True)
+    unit = Column(String(50), nullable=True)
     quantity = Column(Numeric(18, 4), nullable=False)
     rate = Column(Numeric(18, 2), nullable=False)
     amount = Column(Numeric(18, 2), nullable=True)

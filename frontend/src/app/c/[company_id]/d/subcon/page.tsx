@@ -15,6 +15,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { TableSkeleton } from "@/components/ui/Skeleton";
 import FieldHint from "@/components/ui/FieldHint";
 import SegmentedTabs from "@/components/ui/Tabs";
+import SitePicker from "@/components/SitePicker";
 
 interface WorkOrder {
   id: string;
@@ -47,10 +48,16 @@ interface TaskOption {
   wbs_code?: string;
 }
 
+// "none": the line is described in words, e.g. "Boring 600 mm dia" per rmt,
+// for work that has no BOQ item or task to point at.
+type WORef = "boq" | "task" | "none";
+
 interface WOFormItem {
-  referenceType: "boq" | "task";
+  referenceType: WORef;
   boq_item_id?: string;
   task_id?: string;
+  description: string;
+  unit: string;
   quantity: number;
   rate: number;
 }
@@ -60,7 +67,32 @@ interface Subcontractor {
   name: string;
   gstin?: string | null;
   phone?: string | null;
+  email?: string | null;
+  address?: string | null;
+  bank_name?: string | null;
+  account_number?: string | null;
+  ifsc_code?: string | null;
 }
+
+// Crew roles on a piling site, offered as suggestions; any other role can be typed.
+const LABOUR_ROLES = ["Rig operator", "Rig helper", "Welder", "Fitter", "Crane operator", "Bar bender", "Mason", "Carpenter", "Helper", "Supervisor"];
+
+const SHIFT_OPTIONS = [
+  { value: 1, label: "Full day" },
+  { value: 0.5, label: "Half day" },
+  { value: 1.5, label: "One and a half" },
+  { value: 2, label: "Double shift" },
+];
+const shiftLabel = (v: number) => SHIFT_OPTIONS.find((o) => o.value === Number(v))?.label || `${v} shifts`;
+
+const blankLine = (ref: WORef = "boq"): WOFormItem => ({ referenceType: ref, boq_item_id: "", task_id: "", description: "", unit: "", quantity: 1, rate: 0 });
+
+// The day before a YYYY-MM-DD date, as YYYY-MM-DD.
+const dayBefore = (iso: string) => {
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(y, m - 1, d - 1);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+};
 
 interface AttendanceLog {
   id: string;
@@ -81,7 +113,7 @@ interface AttendanceLog {
 export default function SubconPage() {
   const params = useParams();
   const router = useRouter();
-  const { activeProjectId } = useProject();
+  const { activeProjectId, projects, projectsLoadingState } = useProject();
   const companyId = params?.company_id as string;
 
   useEffect(() => {
@@ -89,7 +121,12 @@ export default function SubconPage() {
       redirectToLogin();
     }
   }, [companyId]);
-  const projectId = activeProjectId;
+  // Work orders and attendance are kept site by site. Only a real site of this
+  // company counts as picked; the page used to show whichever site was last
+  // used, with nothing saying which.
+  const activeSite = projects.find((p) => p.id === activeProjectId);
+  const projectId = activeSite ? activeProjectId : "";
+  const siteName = activeSite ? (activeSite.name || activeSite.project_name || "") : "";
 
   const [activeTab, setActiveTab] = useState<"work_orders" | "attendance" | "performance">("work_orders");
 
@@ -105,7 +142,7 @@ export default function SubconPage() {
   const [showAttendanceModal, setShowAttendanceModal] = useState(false);
   const [attendanceForm, setAttendanceForm] = useState({
     subcontractor_id: "",
-    labor_role: "Mason",
+    labor_role: "",
     worker_count: 1,
     shift_multiplier: 1.0,
     overtime_hours: 0,
@@ -113,6 +150,10 @@ export default function SubconPage() {
     deduction: 0,
     notes: "",
   });
+  // Set while an existing entry is open: its subcontractor and role stay fixed,
+  // because an entry is one crew of one subcontractor on one day.
+  const [editingAttendanceId, setEditingAttendanceId] = useState<string | null>(null);
+  const [copyingDay, setCopyingDay] = useState(false);
 
   // Performance state
 
@@ -123,6 +164,7 @@ export default function SubconPage() {
   const [showWOModal, setShowWOModal] = useState(false);
   const [editingWoId, setEditingWoId] = useState<string | null>(null);
   const [showAddPartyDrawer, setShowAddPartyDrawer] = useState(false);
+  const [editingSubId, setEditingSubId] = useState<string | null>(null);
 
   // Scope & Terms state
   const [boqItems, setBoqItems] = useState<BOQItemOption[]>([]);
@@ -141,7 +183,7 @@ export default function SubconPage() {
     partyId: "",
     date: todayLocalISO(),
     terms: "",
-    items: [{ referenceType: "boq", boq_item_id: "", task_id: "", quantity: 1, rate: 0 }],
+    items: [blankLine()],
   });
 
   const [partyForm, setPartyForm] = useState({
@@ -226,6 +268,11 @@ export default function SubconPage() {
             name: t.name,
             gstin: t.gstin ?? null,
             phone: t.phone ?? null,
+            email: t.email ?? null,
+            address: t.address ?? null,
+            bank_name: t.bank_name ?? null,
+            account_number: t.account_number ?? null,
+            ifsc_code: t.ifsc_code ?? null,
           }))
         );
       }
@@ -257,14 +304,14 @@ export default function SubconPage() {
   };
 
   const handleDeleteAttendance = async (attId: string) => {
-    if (!confirm("Are you sure you want to delete this attendance log?")) return;
+    if (!confirm("Delete this attendance entry?")) return;
     try {
       const res = await fetch(`${getApiHost()}/apis/v3/subcon/attendance/${attId}`, {
         method: "DELETE",
         headers: authHeaders(),
       });
       if (res.ok) {
-        showToast("Attendance log deleted successfully");
+        showToast("Attendance entry deleted");
         fetchAttendance(attendanceDate);
       } else {
         const err = await readErrorDetail(res);
@@ -279,7 +326,11 @@ export default function SubconPage() {
   const handleCreateAttendance = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!projectId || !attendanceForm.subcontractor_id) {
-      alert("Please select a subcontractor!");
+      alert("Pick the subcontractor.");
+      return;
+    }
+    if (!attendanceForm.labor_role.trim()) {
+      alert("Say which crew this is, for example Rig helper.");
       return;
     }
     try {
@@ -289,7 +340,7 @@ export default function SubconPage() {
         body: JSON.stringify({
           project_id: projectId,
           subcontractor_id: attendanceForm.subcontractor_id,
-          attendance_date: new Date(attendanceDate).toISOString(),
+          attendance_date: `${attendanceDate}T00:00:00Z`,
           labor_role: attendanceForm.labor_role,
           worker_count: Number(attendanceForm.worker_count) || 1,
           shift_multiplier: Number(attendanceForm.shift_multiplier) || 1.0,
@@ -301,17 +352,9 @@ export default function SubconPage() {
       });
       if (res.ok) {
         setShowAttendanceModal(false);
-        setAttendanceForm({
-          subcontractor_id: "",
-          labor_role: "Mason",
-          worker_count: 1,
-          shift_multiplier: 1.0,
-          overtime_hours: 0,
-          allowance: 0,
-          deduction: 0,
-          notes: "",
-        });
-        showToast("Attendance recorded successfully");
+        showToast(editingAttendanceId ? "Attendance updated" : "Attendance recorded");
+        setEditingAttendanceId(null);
+        resetAttendanceForm();
         fetchAttendance(attendanceDate);
       } else {
         const err = await readErrorDetail(res);
@@ -320,6 +363,83 @@ export default function SubconPage() {
     } catch (err) {
       console.error(err);
       alert("Network error recording attendance");
+    }
+  };
+
+  const resetAttendanceForm = () =>
+    setAttendanceForm({
+      subcontractor_id: "",
+      labor_role: "",
+      worker_count: 1,
+      shift_multiplier: 1.0,
+      overtime_hours: 0,
+      allowance: 0,
+      deduction: 0,
+      notes: "",
+    });
+
+  const openNewAttendance = () => {
+    setEditingAttendanceId(null);
+    resetAttendanceForm();
+    setShowAttendanceModal(true);
+  };
+
+  const openEditAttendance = (log: AttendanceLog) => {
+    setEditingAttendanceId(log.id);
+    setAttendanceForm({
+      subcontractor_id: log.subcontractor_id,
+      labor_role: log.labor_role,
+      worker_count: log.worker_count,
+      shift_multiplier: Number(log.shift_multiplier) || 1,
+      overtime_hours: Number(log.overtime_hours) || 0,
+      allowance: Number(log.allowance) || 0,
+      deduction: Number(log.deduction) || 0,
+      notes: log.notes || "",
+    });
+    setShowAttendanceModal(true);
+  };
+
+  // Most days the same crews are on site as the day before. Copy them over,
+  // then change only what differs.
+  const copyPreviousDay = async () => {
+    if (!projectId) return;
+    const prev = dayBefore(attendanceDate);
+    setCopyingDay(true);
+    try {
+      const res = await fetch(`${getApiHost()}/apis/v3/subcon/attendance/${projectId}/${prev}`, { headers: authHeaders() });
+      const rows: AttendanceLog[] = res.ok ? await res.json() : [];
+      if (!rows.length) {
+        alert(`Nothing was recorded on ${formatDate(prev)} to copy.`);
+        return;
+      }
+      let saved = 0;
+      for (const r of rows) {
+        const post = await fetch(`${getApiHost()}/apis/v3/subcon/attendance`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...(authHeaders() || {}) },
+          body: JSON.stringify({
+            project_id: projectId,
+            subcontractor_id: r.subcontractor_id,
+            attendance_date: `${attendanceDate}T00:00:00Z`,
+            labor_role: r.labor_role,
+            worker_count: r.worker_count,
+            shift_multiplier: r.shift_multiplier,
+            overtime_hours: 0,
+            allowance: 0,
+            deduction: 0,
+            notes: null,
+          }),
+        });
+        if (!post.ok) {
+          alert((await readErrorDetail(post)) || "Could not copy the attendance.");
+          break;
+        }
+        saved += 1;
+      }
+      if (saved) showToast(`Copied ${saved} ${saved === 1 ? "crew" : "crews"} from ${formatDate(prev)}`);
+      fetchAttendance(attendanceDate);
+    } finally {
+      setCopyingDay(false);
     }
   };
 
@@ -337,12 +457,15 @@ export default function SubconPage() {
       const sp = new URLSearchParams(window.location.search);
       if (sp.get("create_wo") === "true") {
         const pId = sp.get("party_id") || "";
-        setWoForm((prev) => ({
-          ...prev,
-          partyId: pId || prev.partyId,
-          terms: prev.terms || defaultSubconTerms,
-        }));
-        setShowWOModal(true);
+        const t = setTimeout(() => {
+          setWoForm((prev) => ({
+            ...prev,
+            partyId: pId || prev.partyId,
+            terms: prev.terms || defaultSubconTerms,
+          }));
+          setShowWOModal(true);
+        }, 0);
+        return () => clearTimeout(t);
       }
     }
   }, [defaultSubconTerms]);
@@ -374,14 +497,17 @@ export default function SubconPage() {
     }
   };
 
-  const handleOpenCreateWO = () => {
+  // A site with no BOQ starts each line as a described line.
+  const defaultRef: WORef = boqItems.length ? "boq" : "none";
+
+  const handleOpenCreateWO = (partyId = "") => {
     setEditingWoId(null);
     setWoForm({
       woNumber: "",
-      partyId: "",
+      partyId,
       date: todayLocalISO(),
       terms: defaultSubconTerms,
-      items: [{ referenceType: "boq", boq_item_id: "", task_id: "", quantity: 1, rate: 0 }],
+      items: [blankLine(defaultRef)],
     });
     setShowWOModal(true);
   };
@@ -389,14 +515,16 @@ export default function SubconPage() {
   const handleOpenEditWO = (wo: WorkOrder) => {
     setEditingWoId(wo.id);
     const items: WOFormItem[] = (wo.items && wo.items.length > 0)
-      ? wo.items.map((it: any) => ({
-          referenceType: it.boq_item_id ? "boq" : "task",
+      ? wo.items.map((it: any): WOFormItem => ({
+          referenceType: it.boq_item_id ? "boq" : it.task_id ? "task" : "none",
           boq_item_id: it.boq_item_id || "",
           task_id: it.task_id || "",
+          description: it.description || "",
+          unit: it.unit || "",
           quantity: Number(it.quantity) || 1,
           rate: Number(it.rate) || 0,
         }))
-      : [{ referenceType: "boq", boq_item_id: "", task_id: "", quantity: 1, rate: 0 }];
+      : [blankLine(defaultRef)];
 
     setWoForm({
       woNumber: wo.woNumber,
@@ -410,30 +538,37 @@ export default function SubconPage() {
 
   const handleSaveWorkorder = async () => {
     if (!woForm.partyId) {
-      alert("Please select a subcontractor!");
+      alert("Pick the subcontractor.");
       return;
     }
     if (!projectId) {
-      alert("No active project selected.");
+      alert("Pick the site first.");
       return;
     }
     if (woForm.items.length === 0) {
-      alert("Please add at least one line item to the work order.");
+      alert("Add at least one line to the work order.");
       return;
     }
     for (let i = 0; i < woForm.items.length; i++) {
       const it = woForm.items[i];
-      const hasRef = it.referenceType === "boq" ? Boolean(it.boq_item_id) : Boolean(it.task_id);
-      if (!hasRef) {
-        alert(`Line ${i + 1}: Please select a ${it.referenceType === "boq" ? "BOQ item" : "planning task"}.`);
+      if (it.referenceType === "boq" && !it.boq_item_id) {
+        alert(`Line ${i + 1}: pick the BOQ item.`);
+        return;
+      }
+      if (it.referenceType === "task" && !it.task_id) {
+        alert(`Line ${i + 1}: pick the task.`);
+        return;
+      }
+      if (it.referenceType === "none" && !it.description.trim()) {
+        alert(`Line ${i + 1}: say what the work is, for example Boring 600 mm dia.`);
         return;
       }
       if (Number(it.quantity) <= 0) {
-        alert(`Line ${i + 1}: Quantity must be greater than 0.`);
+        alert(`Line ${i + 1}: the quantity must be more than 0.`);
         return;
       }
       if (Number(it.rate) <= 0) {
-        alert(`Line ${i + 1}: Rate must be greater than 0.`);
+        alert(`Line ${i + 1}: enter the subcontractor's rate.`);
         return;
       }
     }
@@ -452,6 +587,8 @@ export default function SubconPage() {
         items: woForm.items.map((it) => ({
           boq_item_id: it.referenceType === "boq" ? it.boq_item_id : null,
           task_id: it.referenceType === "task" ? it.task_id : null,
+          description: it.description.trim() || null,
+          unit: it.unit.trim() || null,
           quantity: Number(it.quantity),
           rate: Number(it.rate),
         })),
@@ -484,26 +621,49 @@ export default function SubconPage() {
         partyId: "",
         date: todayLocalISO(),
         terms: defaultSubconTerms,
-        items: [{ referenceType: "boq", boq_item_id: "", task_id: "", quantity: 1, rate: 0 }],
+        items: [blankLine(defaultRef)],
       });
-      showToast(isEdit ? "Work Order updated successfully!" : "Subcontractor Work Order created successfully!");
+      showToast(isEdit ? "Work order saved" : "Work order created");
     } catch (err: any) {
       alert(err?.message || "Error saving work order");
     }
   };
 
+  const emptyPartyForm = { name: "", phone: "", email: "", gstin: "", bank_name: "", account_number: "", ifsc_code: "", address: "" };
+
+  const openAddSubcontractor = () => {
+    setEditingSubId(null);
+    setPartyForm(emptyPartyForm);
+    setShowAddPartyDrawer(true);
+  };
+
+  const openEditSubcontractor = (sub: Subcontractor) => {
+    setEditingSubId(sub.id);
+    setPartyForm({
+      name: sub.name,
+      phone: sub.phone || "",
+      email: sub.email || "",
+      gstin: sub.gstin || "",
+      bank_name: sub.bank_name || "",
+      account_number: sub.account_number || "",
+      ifsc_code: sub.ifsc_code || "",
+      address: sub.address || "",
+    });
+    setShowAddPartyDrawer(true);
+  };
+
   const handleSaveParty = async () => {
-    if (!partyForm.name) {
-      alert("Please specify the subcontractor name!");
+    if (!partyForm.name.trim()) {
+      alert("Enter the subcontractor's name.");
       return;
     }
     try {
-      const res = await fetch(`${getApiHost()}/apis/v3/billing/subcontractors`, {
-        method: "POST",
+      const res = await fetch(`${getApiHost()}/apis/v3/billing/subcontractors${editingSubId ? `/${editingSubId}` : ""}`, {
+        method: editingSubId ? "PUT" : "POST",
         headers: { "Content-Type": "application/json", ...(authHeaders() || {}) },
         body: JSON.stringify({
           company_id: companyId,
-          name: partyForm.name,
+          name: partyForm.name.trim(),
           phone: partyForm.phone || null,
           email: partyForm.email || null,
           tax_no: partyForm.gstin || null,
@@ -515,21 +675,20 @@ export default function SubconPage() {
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(detailToMessage(err.detail, "Failed to create subcontractor"));
+        throw new Error(detailToMessage(err.detail, "Could not save the subcontractor"));
       }
+      const saved = await res.json().catch(() => ({}));
       await fetchSubconData();
       setShowAddPartyDrawer(false);
-      showToast(`Subcontractor ${partyForm.name} created successfully`);
-      setPartyForm({
-        name: "",
-        phone: "",
-        email: "",
-        gstin: "",
-        bank_name: "",
-        account_number: "",
-        ifsc_code: "",
-        address: "",
-      });
+      showToast(editingSubId ? `${partyForm.name.trim()} saved` : `${partyForm.name.trim()} added`);
+      // Added from inside the work order or attendance form: pick them there.
+      if (!editingSubId && saved?.company_team_id) {
+        const newId = String(saved.company_team_id);
+        if (showWOModal) setWoForm((prev) => ({ ...prev, partyId: newId }));
+        if (showAttendanceModal) setAttendanceForm((prev) => ({ ...prev, subcontractor_id: newId }));
+      }
+      setEditingSubId(null);
+      setPartyForm(emptyPartyForm);
     } catch (e: any) {
       console.error(e);
       alert(e.message || "Failed to add subcontractor");
@@ -537,7 +696,8 @@ export default function SubconPage() {
   };
 
   const handleDeleteSubcontractor = async (subId: string) => {
-    if (!confirm("Remove this subcontractor from the directory?")) return;
+    const sub = subcontractors.find((s) => s.id === subId);
+    if (!confirm(`Remove ${sub?.name || "this subcontractor"} from the list?`)) return;
     try {
       const res = await fetch(`${getApiHost()}/apis/v3/billing/subcontractors/${subId}`, {
         method: "DELETE",
@@ -545,7 +705,7 @@ export default function SubconPage() {
       });
       if (res.ok) {
         setSubcontractors(prev => prev.filter(s => s.id !== subId));
-        showToast("Subcontractor removed successfully");
+        showToast(`${sub?.name || "Subcontractor"} removed`);
       } else {
         const err = await readErrorDetail(res);
         alert(err || "Failed to remove subcontractor");
@@ -556,28 +716,49 @@ export default function SubconPage() {
     }
   };
 
+  const woWork = (wo: WorkOrder) =>
+    (wo.items || [])
+      .map((it: { description?: string | null; boq_item_id?: string | null; task_id?: string | null }) => it.description || boqItems.find((b) => b.id === it.boq_item_id)?.item_name || tasks.find((t) => t.id === it.task_id)?.name || "")
+      .filter(Boolean)
+      .join(", ");
+
+  const q = searchQuery.trim().toLowerCase();
   const filteredWO = workOrders.filter(wo =>
-    wo.subContractor.toLowerCase().includes(searchQuery.toLowerCase())
+    !q || wo.subContractor.toLowerCase().includes(q) || wo.woNumber.toLowerCase().includes(q) || woWork(wo).toLowerCase().includes(q)
+  );
+
+  // Per subcontractor on this site: how many live orders, and their value.
+  const ordersBySub = workOrders.reduce<Record<string, { n: number; value: number }>>((acc, wo) => {
+    if (wo.status === "cancelled" || !wo.subcontractorId) return acc;
+    const cur = acc[wo.subcontractorId] || { n: 0, value: 0 };
+    acc[wo.subcontractorId] = { n: cur.n + 1, value: cur.value + wo.woValue };
+    return acc;
+  }, {});
+
+  const attendanceTotals = attendanceLogs.reduce(
+    (t, l) => ({ workers: t.workers + (Number(l.worker_count) || 0), ot: t.ot + (Number(l.overtime_hours) || 0) }),
+    { workers: 0, ot: 0 }
   );
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden font-sans">
       <PageHeader
-        title="Subcontractor Management"
-        subtitle="Work orders, daily attendance and how each subcontractor is performing"
+        title="Subcontractors"
+        subtitle={siteName ? `Work orders, daily attendance and performance at ${siteName}` : "Work orders, daily attendance and performance, site by site"}
       >
-        <div className="flex items-center gap-2">
-          {activeTab === "work_orders" && (
+        <div className="flex items-center gap-2 flex-wrap">
+          <SitePicker />
+          {projectId && activeTab === "work_orders" && (
             <button
-              onClick={handleOpenCreateWO}
+              onClick={() => handleOpenCreateWO()}
               className="flex items-center gap-1.5 px-3.5 py-1.5 bg-primary text-white text-xs font-bold rounded-lg hover:bg-primary/95 transition-all cursor-pointer"
             >
-              + Sub Con Work Order
+              + New Work Order
             </button>
           )}
-          {activeTab === "attendance" && (
+          {projectId && activeTab === "attendance" && (
             <button
-              onClick={() => setShowAttendanceModal(true)}
+              onClick={openNewAttendance}
               className="flex items-center gap-1.5 px-3.5 py-1.5 bg-primary text-white text-xs font-bold rounded-lg hover:bg-primary/95 transition-all cursor-pointer"
             >
               + Record Attendance
@@ -600,15 +781,34 @@ export default function SubconPage() {
 
       <main className="flex-1 flex flex-col h-full overflow-hidden relative">
 
+        {!projectId && (
+          <div className="p-8">
+            {projectsLoadingState === "loading" ? (
+              <div className="text-center text-muted text-xs py-8">Loading your sites...</div>
+            ) : (
+              <EmptyState
+                title={projectsLoadingState === "failed" ? "Could not load your sites" : projects.length ? "Pick the site" : "No sites yet"}
+                description={
+                  projectsLoadingState === "failed"
+                    ? "Check your connection and reload the page."
+                    : projects.length
+                      ? "Work orders and attendance are kept site by site. Pick the site at the top right."
+                      : "Add your first site on the Projects page, then come back here."
+                }
+              />
+            )}
+          </div>
+        )}
+
         {/* ── WORK ORDERS TAB ── */}
-        {activeTab === "work_orders" && (
+        {projectId && activeTab === "work_orders" && (
           <div className="flex-1 flex flex-col h-full overflow-hidden">
             {/* Top actions bar */}
             <div className="bg-sidebar border-b border-border-custom px-6 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4 shrink-0">
               <div className="relative w-full md:w-80">
                 <input
                   type="text"
-                  placeholder="Search Sub Contractor..."
+                  placeholder="Search by subcontractor, order number or work"
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
                   className="w-full bg-card border border-border-custom rounded-lg pl-9 pr-4 py-2 text-xs text-foreground placeholder:text-muted focus:outline-none focus:border-primary"
@@ -620,68 +820,79 @@ export default function SubconPage() {
             {/* Main table view matching Screenshot 1/2 */}
             <div className="flex-1 overflow-y-auto p-6 bg-elevated/10">
               <div className="bg-card border border-border-custom rounded-xl overflow-hidden">
+                <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left">
                   <thead className="bg-elevated border-b border-border-custom text-muted text-[10px] uppercase font-bold tracking-wider">
                     <tr>
-                      <th className="px-4 py-3">S.No.</th>
                       <th className="px-4 py-3">Work Order</th>
-                      <th className="px-4 py-3">Sub Contractor</th>
-                      <th className="px-4 py-3">Physical Progress</th>
-                      <th className="px-4 py-3">Work Order Value</th>
-                      <th className="px-4 py-3">Billed Value</th>
-                      <th className="px-4 py-3">Approval Status</th>
+                      <th className="px-4 py-3">Subcontractor</th>
+                      <th className="px-4 py-3">Work</th>
+                      <th className="px-4 py-3 text-right">Order value</th>
+                      <th className="px-4 py-3">Billed so far</th>
+                      <th className="px-4 py-3">Status</th>
                       <th className="px-4 py-3 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border-custom/40">
                     {loading ? (
                       <tr>
-                        <td colSpan={8} className="p-4">
-                          <TableSkeleton rows={5} cols={8} />
+                        <td colSpan={7} className="p-4">
+                          <TableSkeleton rows={5} cols={7} />
                         </td>
                       </tr>
                     ) : filteredWO.length === 0 ? (
                       <tr>
-                        <td colSpan={8} className="p-8">
+                        <td colSpan={7} className="p-8">
                           <EmptyState
-                            title="No subcontractor work orders found"
-                            description={searchQuery ? "No work orders match your search query." : "Create subcontractor work orders to track billed value and approvals."}
-                            action={!searchQuery ? { label: "+ New Work Order", onClick: handleOpenCreateWO } : undefined}
+                            title={searchQuery ? "No work order matches" : `No work orders at ${siteName || "this site"} yet`}
+                            description={searchQuery ? "Try another name or number." : "A work order fixes what a subcontractor will do here and at what rate. Their running bills are raised against it."}
+                            action={!searchQuery ? { label: "+ New Work Order", onClick: () => handleOpenCreateWO() } : undefined}
                           />
                         </td>
                       </tr>
                     ) : (
-                      filteredWO.map(wo => (
-                        <tr key={wo.id} className="hover:bg-elevated/40 transition-colors">
-                          <td className="px-4 py-3 text-muted">{wo.sNo}</td>
-                          <td className="px-4 py-3 font-sans font-semibold text-foreground">{wo.woNumber}</td>
-                          <td className="px-4 py-3 font-semibold text-foreground">{wo.subContractor}</td>
-                          <td className="px-4 py-3 text-muted">
-                            {wo.progressPct !== null && wo.progressPct !== undefined ? (
-                              <div className="flex items-center gap-2">
-                                <div className="w-20 bg-background h-1.5 rounded-full overflow-hidden border border-border-custom">
-                                  <div className="bg-primary h-full" style={{ width: `${Math.min(100, Math.max(0, wo.progressPct))}%` }}></div>
-                                </div>
-                                <span>{wo.progress}</span>
-                              </div>
-                            ) : (
-                              <span>—</span>
-                            )}
-                          </td>
-                          <td className="px-4 py-3 font-bold text-foreground">{fmt(wo.woValue)}</td>
-                          <td className="px-4 py-3 text-muted">{fmt(wo.billedValue)}</td>
+                      filteredWO.map(wo => {
+                        const live = wo.status !== "cancelled";
+                        const left = wo.woValue - wo.billedValue;
+                        return (
+                        <tr key={wo.id} className="hover:bg-elevated/40 transition-colors align-top">
                           <td className="px-4 py-3">
-                            <Badge tone={wo.status === "Approved" || wo.status === "active" ? "success" : wo.status === "Pending Approval" ? "warning" : wo.status === "cancelled" ? "danger" : "neutral"} className="font-bold">
-                              {formatLabel(wo.status)}
+                            <span className="font-semibold text-foreground block">{wo.woNumber}</span>
+                            {wo.woDate && <span className="text-[10px] text-muted">{formatDate(wo.woDate)}</span>}
+                          </td>
+                          <td className="px-4 py-3 font-semibold text-foreground">{wo.subContractor}</td>
+                          <td className="px-4 py-3 text-muted max-w-[16rem]">{woWork(wo) || "—"}</td>
+                          <td className="px-4 py-3 text-right font-bold text-foreground whitespace-nowrap">{fmt(wo.woValue)}</td>
+                          <td className="px-4 py-3 text-muted">
+                            <div className="flex items-center gap-2">
+                              <div className="w-16 bg-background h-1.5 rounded-full overflow-hidden border border-border-custom">
+                                <div className="bg-primary h-full" style={{ width: `${Math.min(100, Math.max(0, wo.progressPct || 0))}%` }}></div>
+                              </div>
+                              <span className="whitespace-nowrap">{fmt(wo.billedValue)}</span>
+                            </div>
+                            {live && left > 0.005 && <span className="block text-[10px] mt-0.5">{fmt(left)} left to bill</span>}
+                          </td>
+                          <td className="px-4 py-3">
+                            <Badge tone={live ? "success" : "danger"} className="font-bold">
+                              {live ? (left <= 0.005 && wo.woValue > 0 ? "Fully billed" : "Active") : "Cancelled"}
                             </Badge>
                           </td>
                           <td className="px-4 py-3 text-right">
-                            {wo.status !== "cancelled" ? (
+                            {live ? (
                               <div className="flex items-center justify-end gap-1">
+                                {left > 0.005 && (
+                                  <a
+                                    href={`/c/${companyId}/d/billing?tab=ra-bills&new=1&sub=${wo.subcontractorId || ""}&wo=${wo.id}`}
+                                    className="px-2 py-1 rounded border border-border-custom text-[11px] font-semibold text-foreground hover:bg-elevated whitespace-nowrap"
+                                    title="Raise this subcontractor's running bill against this order"
+                                  >
+                                    Raise bill
+                                  </a>
+                                )}
                                 <button
                                   onClick={() => handleOpenEditWO(wo)}
                                   className="p-1 text-muted hover:text-foreground rounded hover:bg-elevated transition-colors cursor-pointer"
-                                  title="Edit Work Order"
+                                  title={wo.billedValue > 0 ? "Billed orders are changed with the clock button" : "Edit work order"}
                                 >
                                   <Icon name="pencil" className="w-4 h-4" />
                                 </button>
@@ -695,7 +906,7 @@ export default function SubconPage() {
                                 <button
                                   onClick={() => handleCancelWorkOrder(wo.id, wo.woNumber)}
                                   className="p-1 text-muted hover:text-danger rounded hover:bg-elevated transition-colors cursor-pointer"
-                                  title="Cancel Work Order"
+                                  title="Cancel work order"
                                 >
                                   <Icon name="close" className="w-4 h-4" />
                                 </button>
@@ -705,46 +916,77 @@ export default function SubconPage() {
                             )}
                           </td>
                         </tr>
-                      ))
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
+                </div>
               </div>
 
-              {/* Subcontractor Directory — company subcontractors (userless team + party) */}
+              {/* Subcontractors of the company, with what each has at this site */}
               <div className="mt-6 bg-card border border-border-custom rounded-xl overflow-hidden">
-                <div className="px-4 py-3 border-b border-border-custom text-[10px] uppercase font-bold tracking-wider text-muted">Subcontractor Directory</div>
+                <div className="px-4 py-3 border-b border-border-custom flex items-center justify-between gap-2">
+                  <span className="text-[10px] uppercase font-bold tracking-wider text-muted">Subcontractors</span>
+                  <button
+                    type="button"
+                    onClick={openAddSubcontractor}
+                    className="px-2.5 py-1 rounded border border-border-custom text-[11px] font-semibold text-foreground hover:bg-elevated cursor-pointer"
+                  >
+                    + Add subcontractor
+                  </button>
+                </div>
                 {loading ? (
                   <div className="px-4 py-8 text-center text-muted text-xs">Loading subcontractors...</div>
                 ) : subcontractors.length === 0 ? (
                   <div className="p-6">
                     <EmptyState
                       title="No subcontractors yet"
-                      description="Subcontractors added during work order creation will appear in this company directory."
-                      action={{
-                        label: "+ New Work Order",
-                        onClick: () => setShowWOModal(true),
-                      }}
+                      description="Add the piling, boring or labour contractors you work with. They are shared by all your sites."
+                      action={{ label: "+ Add subcontractor", onClick: openAddSubcontractor }}
                     />
                   </div>
                 ) : (
                   <ul className="divide-y divide-border-custom/40">
-                    {subcontractors.map(p => (
-                      <li key={p.id} className="px-4 py-3 flex items-center justify-between text-xs">
-                        <div>
+                    {subcontractors.map(p => {
+                      const here = ordersBySub[p.id];
+                      return (
+                      <li key={p.id} className="px-4 py-3 flex items-center justify-between gap-3 text-xs flex-wrap">
+                        <div className="min-w-0">
                           <span className="font-semibold text-foreground block">{p.name}</span>
-                          <span className="text-muted text-[10px]">{p.gstin ? `GSTIN ${p.gstin}` : (p.phone ? `Phone: ${p.phone}` : "—")}</span>
+                          <span className="text-muted text-[10px]">
+                            {[p.gstin ? `GSTIN ${p.gstin}` : "", p.phone || ""].filter(Boolean).join(" · ") || "No GSTIN or phone yet"}
+                            {" · "}
+                            {here ? `${here.n} ${here.n === 1 ? "work order" : "work orders"} here, ${fmt(here.value)}` : "No work order at this site"}
+                          </span>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteSubcontractor(p.id)}
-                          className="px-2.5 py-1 rounded bg-elevated hover:bg-danger/10 hover:text-danger hover:border-danger/20 border border-border-custom text-muted text-xs font-medium transition-all cursor-pointer inline-flex items-center gap-1"
-                          title="Remove subcontractor"
-                        >
-                          <Icon name="trash" className="w-3 h-3" /> Remove
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenCreateWO(p.id)}
+                            className="px-2.5 py-1 rounded border border-border-custom text-[11px] font-semibold text-foreground hover:bg-elevated cursor-pointer"
+                          >
+                            New work order
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditSubcontractor(p)}
+                            className="px-2.5 py-1 rounded border border-border-custom text-[11px] font-semibold text-muted hover:text-foreground hover:bg-elevated cursor-pointer inline-flex items-center gap-1"
+                          >
+                            <Icon name="pencil" className="w-3 h-3" /> Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSubcontractor(p.id)}
+                            className="px-2.5 py-1 rounded bg-elevated hover:bg-danger/10 hover:text-danger border border-border-custom text-muted text-[11px] font-medium transition-all cursor-pointer inline-flex items-center gap-1"
+                            title="Remove subcontractor"
+                          >
+                            <Icon name="trash" className="w-3 h-3" /> Remove
+                          </button>
+                        </div>
                       </li>
-                    ))}
+                      );
+                    })}
                   </ul>
                 )}
               </div>
@@ -753,83 +995,108 @@ export default function SubconPage() {
         )}
 
         {/* ── DAILY ATTENDANCE TAB ── */}
-        {activeTab === "attendance" && (
+        {projectId && activeTab === "attendance" && (
           <div className="flex-1 flex flex-col h-full overflow-hidden p-6 space-y-4">
             <div className="flex items-center justify-between flex-wrap gap-3 bg-card border border-border-custom rounded-xl p-4">
-              <div className="flex items-center gap-3">
-                <label className="text-xs font-bold text-foreground uppercase tracking-wider">Attendance Date:</label>
+              <div className="flex items-center gap-2 flex-wrap">
+                <label className="text-xs font-bold text-foreground">Day</label>
                 <input
                   type="date"
                   value={attendanceDate}
+                  max={todayLocalISO()}
                   onChange={(e) => {
                     const newD = e.target.value;
+                    if (!newD) return;
                     setAttendanceDate(newD);
                     fetchAttendance(newD);
                   }}
                   className="bg-background border border-border-custom rounded-lg px-3 py-1.5 text-xs text-foreground focus:outline-none focus:border-primary"
                 />
-                <button
-                  type="button"
-                  onClick={() => fetchAttendance(attendanceDate)}
-                  className="px-3 py-1.5 bg-elevated hover:bg-card border border-border-custom text-foreground rounded text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
-                >
-                  <Icon name="refresh" className="w-3.5 h-3.5" /> Refresh
-                </button>
+                {[
+                  { label: "Previous day", to: dayBefore(attendanceDate) },
+                  ...(attendanceDate !== todayLocalISO() ? [{ label: "Today", to: todayLocalISO() }] : []),
+                ].map((b) => (
+                  <button
+                    key={b.label}
+                    type="button"
+                    onClick={() => { setAttendanceDate(b.to); fetchAttendance(b.to); }}
+                    className="px-2.5 py-1.5 bg-elevated hover:bg-card border border-border-custom text-foreground rounded text-xs font-semibold cursor-pointer"
+                  >
+                    {b.label}
+                  </button>
+                ))}
               </div>
               <div className="text-xs text-muted">
-                Showing logs for: <strong className="text-foreground">{attendanceDate}</strong> ({attendanceLogs.length} entries)
+                {formatDate(attendanceDate)}: <strong className="text-foreground">{attendanceTotals.workers}</strong> {attendanceTotals.workers === 1 ? "worker" : "workers"} in {attendanceLogs.length} {attendanceLogs.length === 1 ? "crew" : "crews"}
+                {attendanceTotals.ot > 0 ? `, ${attendanceTotals.ot} OT hours` : ""}
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto bg-card border border-border-custom rounded-xl overflow-hidden">
+            <div className="flex-1 overflow-y-auto bg-card border border-border-custom rounded-xl">
               <table className="w-full text-xs text-left">
                 <thead className="bg-elevated border-b border-border-custom text-muted text-[10px] uppercase font-bold tracking-wider">
                   <tr>
-                    <th className="px-4 py-3">S.No.</th>
                     <th className="px-4 py-3">Subcontractor</th>
-                    <th className="px-4 py-3">Labor Role</th>
+                    <th className="px-4 py-3">Crew</th>
                     <th className="px-4 py-3 text-right">Workers</th>
-                    <th className="px-4 py-3 text-right">OT Hours</th>
+                    <th className="px-4 py-3">Shift</th>
+                    <th className="px-4 py-3 text-right">OT hours</th>
                     <th className="px-4 py-3 text-right">Allowance</th>
+                    <th className="px-4 py-3 text-right">Deduction</th>
                     <th className="px-4 py-3">Notes</th>
-                    <th className="px-4 py-3 text-center">Action</th>
+                    <th className="px-4 py-3 text-right"></th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border-custom/40">
                   {attendanceLoading ? (
                     <tr>
-                      <td colSpan={8} className="p-6 text-center text-muted">
-                        Loading daily attendance logs...
+                      <td colSpan={9} className="p-6 text-center text-muted">
+                        Loading attendance...
                       </td>
                     </tr>
                   ) : attendanceLogs.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="p-8">
+                      <td colSpan={9} className="p-8">
                         <EmptyState
-                          title={`No attendance logged for ${attendanceDate}`}
-                          description="Use the '+ Record Attendance' button to log crew counts and overtime."
-                          action={{
-                            label: "+ Record Attendance",
-                            onClick: () => setShowAttendanceModal(true),
-                          }}
+                          title={`No attendance for ${formatDate(attendanceDate)}`}
+                          description="Record how many of each subcontractor's people worked here. If the same crews were on site the day before, copy them and change what differs."
+                          action={{ label: "+ Record Attendance", onClick: openNewAttendance }}
                         />
+                        <div className="text-center -mt-2">
+                          <button
+                            type="button"
+                            disabled={copyingDay}
+                            onClick={copyPreviousDay}
+                            className="px-3 py-1.5 rounded border border-border-custom text-xs font-semibold text-foreground hover:bg-elevated cursor-pointer disabled:opacity-50"
+                          >
+                            {copyingDay ? "Copying..." : `Copy crews from ${formatDate(dayBefore(attendanceDate))}`}
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ) : (
-                    attendanceLogs.map((log, idx) => {
+                    attendanceLogs.map((log) => {
                       const subName = subcontractors.find(s => s.id === log.subcontractor_id)?.name || "Subcontractor";
                       return (
                         <tr key={log.id} className="hover:bg-elevated/40 transition-colors">
-                          <td className="px-4 py-3 text-muted">{idx + 1}</td>
                           <td className="px-4 py-3 font-semibold text-foreground">{subName}</td>
                           <td className="px-4 py-3">
                             <span className="bg-elevated px-2 py-0.5 rounded text-[10px] font-bold text-foreground">{log.labor_role}</span>
                           </td>
-                          <td className="px-4 py-3 text-right font-bold text-foreground font-sans">{log.worker_count}</td>
-                          <td className="px-4 py-3 text-right font-sans text-muted">{log.overtime_hours > 0 ? `${log.overtime_hours} hrs` : "—"}</td>
-                          <td className="px-4 py-3 text-right font-sans text-muted">{log.allowance > 0 ? `₹${log.allowance}` : "—"}</td>
+                          <td className="px-4 py-3 text-right font-bold text-foreground">{log.worker_count}</td>
+                          <td className="px-4 py-3 text-muted">{shiftLabel(log.shift_multiplier)}</td>
+                          <td className="px-4 py-3 text-right text-muted">{log.overtime_hours > 0 ? log.overtime_hours : "—"}</td>
+                          <td className="px-4 py-3 text-right text-muted">{log.allowance > 0 ? fmt(Number(log.allowance)) : "—"}</td>
+                          <td className="px-4 py-3 text-right text-muted">{log.deduction > 0 ? fmt(Number(log.deduction)) : "—"}</td>
                           <td className="px-4 py-3 text-muted">{log.notes || "—"}</td>
-                          <td className="px-4 py-3 text-center">
+                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => openEditAttendance(log)}
+                              className="px-2 py-1 mr-1 bg-elevated hover:bg-card border border-border-custom text-foreground rounded text-[10px] font-semibold cursor-pointer"
+                            >
+                              Edit
+                            </button>
                             <button
                               type="button"
                               onClick={() => handleDeleteAttendance(log.id)}
@@ -850,7 +1117,7 @@ export default function SubconPage() {
         )}
 
         {/* ── PERFORMANCE TAB ── */}
-        {activeTab === "performance" && (
+        {projectId && activeTab === "performance" && (
           <div className="flex-1 overflow-y-auto p-6">
             <SubconPerformance projectId={projectId} />
           </div>
@@ -862,8 +1129,8 @@ export default function SubconPage() {
             <div className="max-h-[calc(100dvh-2rem)] overflow-y-auto bg-card border border-border-custom rounded-xl w-full max-w-md p-6 relative overflow-hidden" onClick={e => e.stopPropagation()}>
               <div className="flex justify-between items-start pb-3 border-b border-border-custom">
                 <div>
-                  <h3 className="text-xs font-bold text-foreground uppercase tracking-wider">Record Subcontractor Attendance</h3>
-                  <p className="text-[10px] text-muted mt-0.5">Date: {attendanceDate}</p>
+                  <h3 className="text-xs font-bold text-foreground uppercase tracking-wider">{editingAttendanceId ? "Edit attendance" : "Record attendance"}</h3>
+                  <p className="text-[10px] text-muted mt-0.5">{formatDate(attendanceDate)}{siteName ? `, ${siteName}` : ""}</p>
                 </div>
                 <button onClick={() => setShowAttendanceModal(false)} className="text-muted hover:text-foreground cursor-pointer"><Icon name="close" className="w-5 h-5" /></button>
               </div>
@@ -875,62 +1142,69 @@ export default function SubconPage() {
                     value={attendanceForm.subcontractor_id}
                     onChange={(e) => setAttendanceForm({ ...attendanceForm, subcontractor_id: e.target.value })}
                     required
-                    className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground focus:outline-none focus:border-primary text-xs"
+                    disabled={Boolean(editingAttendanceId)}
+                    className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground focus:outline-none focus:border-primary text-xs disabled:opacity-70"
                   >
                     <option value="">Select subcontractor...</option>
                     {subcontractors.map(s => (
                       <option key={s.id} value={s.id}>{s.name}</option>
                     ))}
                   </select>
+                  {subcontractors.length === 0 && (
+                    <FieldHint text="No subcontractors yet." onAction={openAddSubcontractor} actionLabel="Add a subcontractor" />
+                  )}
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="text-[10px] text-muted uppercase font-bold block mb-1">Labor Role*</label>
+                    <label className="text-[10px] text-muted uppercase font-bold block mb-1">Crew*</label>
                     <input
                       type="text"
+                      list="subcon-labour-roles"
                       value={attendanceForm.labor_role}
                       onChange={(e) => setAttendanceForm({ ...attendanceForm, labor_role: e.target.value })}
                       required
-                      placeholder="e.g. Mason, Helper, Carpenter"
-                      className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground text-xs focus:outline-none focus:border-primary"
+                      disabled={Boolean(editingAttendanceId)}
+                      placeholder="e.g. Rig helper"
+                      className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground text-xs focus:outline-none focus:border-primary disabled:opacity-70"
                     />
+                    <datalist id="subcon-labour-roles">
+                      {LABOUR_ROLES.map((r) => <option key={r} value={r} />)}
+                    </datalist>
                   </div>
                   <div>
-                    <label className="text-[10px] text-muted uppercase font-bold block mb-1">Worker Count*</label>
+                    <label className="text-[10px] text-muted uppercase font-bold block mb-1">Workers*</label>
                     <input
                       type="number"
                       min={1}
                       value={attendanceForm.worker_count}
                       onChange={(e) => setAttendanceForm({ ...attendanceForm, worker_count: parseInt(e.target.value) || 1 })}
                       required
-                      className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground text-xs focus:outline-none focus:border-primary font-sans"
+                      className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground text-xs focus:outline-none focus:border-primary"
                     />
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-3">
+                <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="text-[10px] text-muted uppercase font-bold block mb-1">Shift Multiplier</label>
-                    <input
-                      type="number"
-                      step="0.5"
-                      min="0.5"
-                      max="3.0"
+                    <label className="text-[10px] text-muted uppercase font-bold block mb-1">Shift</label>
+                    <select
                       value={attendanceForm.shift_multiplier}
-                      onChange={(e) => setAttendanceForm({ ...attendanceForm, shift_multiplier: parseFloat(e.target.value) || 1.0 })}
-                      className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground text-xs focus:outline-none focus:border-primary font-sans"
-                    />
+                      onChange={(e) => setAttendanceForm({ ...attendanceForm, shift_multiplier: parseFloat(e.target.value) || 1 })}
+                      className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground text-xs focus:outline-none focus:border-primary"
+                    >
+                      {SHIFT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                    </select>
                   </div>
                   <div>
-                    <label className="text-[10px] text-muted uppercase font-bold block mb-1">OT Hours</label>
+                    <label className="text-[10px] text-muted uppercase font-bold block mb-1">Overtime hours (all workers)</label>
                     <input
                       type="number"
                       step="0.5"
                       min="0"
                       value={attendanceForm.overtime_hours}
                       onChange={(e) => setAttendanceForm({ ...attendanceForm, overtime_hours: parseFloat(e.target.value) || 0 })}
-                      className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground text-xs focus:outline-none focus:border-primary font-sans"
+                      className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground text-xs focus:outline-none focus:border-primary"
                     />
                   </div>
                   <div>
@@ -940,7 +1214,17 @@ export default function SubconPage() {
                       min="0"
                       value={attendanceForm.allowance}
                       onChange={(e) => setAttendanceForm({ ...attendanceForm, allowance: parseFloat(e.target.value) || 0 })}
-                      className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground text-xs focus:outline-none focus:border-primary font-sans"
+                      className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground text-xs focus:outline-none focus:border-primary"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] text-muted uppercase font-bold block mb-1">Deduction (₹)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={attendanceForm.deduction}
+                      onChange={(e) => setAttendanceForm({ ...attendanceForm, deduction: parseFloat(e.target.value) || 0 })}
+                      className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground text-xs focus:outline-none focus:border-primary"
                     />
                   </div>
                 </div>
@@ -950,7 +1234,7 @@ export default function SubconPage() {
                   <textarea
                     value={attendanceForm.notes}
                     onChange={(e) => setAttendanceForm({ ...attendanceForm, notes: e.target.value })}
-                    placeholder="Work location, section, or notes..."
+                    placeholder="Where they worked, e.g. Pile P-14 to P-20"
                     className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground text-xs focus:outline-none focus:border-primary resize-none h-16"
                   />
                 </div>
@@ -967,7 +1251,7 @@ export default function SubconPage() {
                     type="submit"
                     className="px-4 py-2 bg-primary text-white font-bold rounded-lg text-xs hover:bg-primary/95 transition-all"
                   >
-                    Save Attendance
+                    {editingAttendanceId ? "Save changes" : "Save attendance"}
                   </button>
                 </div>
               </form>
@@ -982,11 +1266,11 @@ export default function SubconPage() {
               <div className="flex justify-between items-start border-b border-border-custom pb-3 mb-4">
                 <div>
                   <h3 className="text-sm font-bold text-foreground uppercase tracking-wider">
-                    {editingWoId ? "Edit Subcontractor Work Order" : "Create Subcontractor Work Order"}
+                    {editingWoId ? "Edit work order" : "New work order"}
                   </h3>
                   <div className="flex items-center gap-1 mt-0.5">
                     <span className="text-[11px] text-muted font-sans">
-                      {editingWoId ? `Updating work order ${woForm.woNumber}` : "Scope contract with itemised BOQ lines and tasks"}
+                      {editingWoId ? `${woForm.woNumber}${siteName ? `, ${siteName}` : ""}` : `What the subcontractor will do${siteName ? ` at ${siteName}` : ""}, and at what rate`}
                     </span>
                   </div>
                 </div>
@@ -996,12 +1280,12 @@ export default function SubconPage() {
               <div className="space-y-4 text-xs">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="text-[10px] text-muted uppercase font-bold block mb-1">WO Number (leave blank for automatic)</label>
+                    <label className="text-[10px] text-muted uppercase font-bold block mb-1">Order number</label>
                     <input
                       type="text"
                       value={woForm.woNumber}
                       onChange={e => setWoForm({ ...woForm, woNumber: e.target.value })}
-                      placeholder="Auto-assigned sequentially"
+                      placeholder="Leave blank for the next number"
                       className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground text-xs focus:outline-none focus:border-primary"
                     />
                   </div>
@@ -1023,8 +1307,10 @@ export default function SubconPage() {
                         <option key={s.id} value={s.id}>{s.name}</option>
                       ))}
                     </select>
-                    {subcontractors.length === 0 && (
-                      <FieldHint text="No subcontractors yet." onAction={() => setShowAddPartyDrawer(true)} actionLabel="Add a subcontractor" />
+                    {subcontractors.length === 0 ? (
+                      <FieldHint text="No subcontractors yet." onAction={openAddSubcontractor} actionLabel="Add a subcontractor" />
+                    ) : (
+                      <FieldHint text="Not in the list?" onAction={openAddSubcontractor} actionLabel="Add a subcontractor" />
                     )}
                   </div>
                 </div>
@@ -1033,18 +1319,18 @@ export default function SubconPage() {
                 <div className="space-y-3 border-t border-border-custom pt-4">
                   <div className="flex justify-between items-center">
                     <div>
-                      <span className="text-[10px] text-muted font-bold uppercase tracking-wider block">Scope Line Items*</span>
-                      <span className="text-[11px] text-muted">Each line must reference a BOQ item or planning task.</span>
+                      <span className="text-[10px] text-muted font-bold uppercase tracking-wider block">Work lines*</span>
+                      <span className="text-[11px] text-muted">Tie a line to a BOQ item or task, or just describe it, e.g. Boring 600 mm dia, per rmt.</span>
                     </div>
                     <button
                       type="button"
                       onClick={() => setWoForm({
                         ...woForm,
-                        items: [...woForm.items, { referenceType: "boq", boq_item_id: "", task_id: "", quantity: 1, rate: 0 }]
+                        items: [...woForm.items, blankLine(defaultRef)]
                       })}
                       className="px-2.5 py-1 bg-primary/10 hover:bg-primary/20 text-primary font-bold rounded text-xs inline-flex items-center gap-1 transition-all cursor-pointer"
                     >
-                      <Icon name="add" className="w-3.5 h-3.5" /> Add Item Line
+                      <Icon name="add" className="w-3.5 h-3.5" /> Add line
                     </button>
                   </div>
 
@@ -1053,32 +1339,22 @@ export default function SubconPage() {
                       <div key={idx} className="bg-elevated/40 border border-border-custom rounded-lg p-3 space-y-2.5 relative">
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
-                            <span className="text-[10px] font-bold text-muted uppercase">Line {idx + 1} Reference:</span>
+                            <span className="text-[10px] font-bold text-muted uppercase">Line {idx + 1}</span>
                             <div className="flex rounded-md bg-background border border-border-custom p-0.5">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const next = [...woForm.items];
-                                  next[idx].referenceType = "boq";
-                                  next[idx].task_id = undefined;
-                                  setWoForm({ ...woForm, items: next });
-                                }}
-                                className={`px-2 py-0.5 text-[10px] font-bold rounded ${item.referenceType === "boq" ? "bg-primary text-white" : "text-muted hover:text-foreground"}`}
-                              >
-                                BOQ Item
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const next = [...woForm.items];
-                                  next[idx].referenceType = "task";
-                                  next[idx].boq_item_id = undefined;
-                                  setWoForm({ ...woForm, items: next });
-                                }}
-                                className={`px-2 py-0.5 text-[10px] font-bold rounded ${item.referenceType === "task" ? "bg-primary text-white" : "text-muted hover:text-foreground"}`}
-                              >
-                                Planning Task
-                              </button>
+                              {([["none", "Describe it"], ["boq", "BOQ item"], ["task", "Task"]] as [WORef, string][]).map(([ref, label]) => (
+                                <button
+                                  key={ref}
+                                  type="button"
+                                  onClick={() => {
+                                    const next = [...woForm.items];
+                                    next[idx] = { ...next[idx], referenceType: ref, boq_item_id: ref === "boq" ? next[idx].boq_item_id : "", task_id: ref === "task" ? next[idx].task_id : "" };
+                                    setWoForm({ ...woForm, items: next });
+                                  }}
+                                  className={`px-2 py-0.5 text-[10px] font-bold rounded cursor-pointer ${item.referenceType === ref ? "bg-primary text-white" : "text-muted hover:text-foreground"}`}
+                                >
+                                  {label}
+                                </button>
+                              ))}
                             </div>
                           </div>
                           {woForm.items.length > 1 && (
@@ -1093,7 +1369,19 @@ export default function SubconPage() {
                           )}
                         </div>
 
-                        {item.referenceType === "boq" ? (
+                        {item.referenceType === "none" ? (
+                          <input
+                            type="text"
+                            value={item.description}
+                            placeholder="What the work is, e.g. Boring 600 mm dia pile"
+                            onChange={e => {
+                              const next = [...woForm.items];
+                              next[idx] = { ...next[idx], description: e.target.value };
+                              setWoForm({ ...woForm, items: next });
+                            }}
+                            className="w-full bg-background border border-border-custom rounded px-2.5 py-1.5 text-foreground text-xs focus:outline-none focus:border-primary"
+                          />
+                        ) : item.referenceType === "boq" ? (
                           <div>
                             <select
                               value={item.boq_item_id || ""}
@@ -1103,6 +1391,7 @@ export default function SubconPage() {
                                 const next = [...woForm.items];
                                 next[idx].boq_item_id = bId;
                                 if (selectedBOQ) {
+                                  next[idx].unit = selectedBOQ.unit || next[idx].unit;
                                   // The BOQ rate is what the client pays. The
                                   // subcontractor's rate is entered by hand, or a
                                   // hurried save prices them at the client rate.
@@ -1123,7 +1412,7 @@ export default function SubconPage() {
                               ))}
                             </select>
                             {boqItems.length === 0 && (
-                              <FieldHint text="No BOQ items found for this project." href={`/c/${companyId}/p/${projectId}/boq`} linkLabel="Go to BOQ" />
+                              <FieldHint text="This site has no BOQ yet. Use Describe it instead." href={`/c/${companyId}/p/${projectId}/boq`} linkLabel="Go to BOQ" />
                             )}
                           </div>
                         ) : (
@@ -1146,12 +1435,26 @@ export default function SubconPage() {
                               ))}
                             </select>
                             {tasks.length === 0 && (
-                              <FieldHint text="No planning tasks found for this project." href={`/c/${companyId}/d/planning/gantt`} linkLabel="Go to Gantt" />
+                              <FieldHint text="This site has no schedule tasks yet. Use Describe it instead." href={`/c/${companyId}/d/planning/gantt`} linkLabel="Go to Gantt" />
                             )}
                           </div>
                         )}
 
-                        <div className="grid grid-cols-3 gap-2 items-center">
+                        <div className="grid grid-cols-4 gap-2 items-center">
+                          <div>
+                            <label className="text-[9px] text-muted uppercase font-bold block mb-0.5">Unit</label>
+                            <input
+                              type="text"
+                              value={item.unit}
+                              placeholder="rmt, nos, cum"
+                              onChange={e => {
+                                const next = [...woForm.items];
+                                next[idx] = { ...next[idx], unit: e.target.value };
+                                setWoForm({ ...woForm, items: next });
+                              }}
+                              className="w-full bg-background border border-border-custom rounded px-2 py-1 text-foreground text-xs"
+                            />
+                          </div>
                           <div>
                             <label className="text-[9px] text-muted uppercase font-bold block mb-0.5">Quantity</label>
                             <input
@@ -1168,7 +1471,7 @@ export default function SubconPage() {
                             />
                           </div>
                           <div>
-                            <label className="text-[9px] text-muted uppercase font-bold block mb-0.5">Rate (₹)</label>
+                            <label className="text-[9px] text-muted uppercase font-bold block mb-0.5">Rate (₹{item.unit ? ` per ${item.unit}` : ""})</label>
                             <input
                               type="number"
                               min="0"
@@ -1196,7 +1499,7 @@ export default function SubconPage() {
 
                   {/* Running Total Banner */}
                   <div className="p-3 bg-primary/5 border border-primary/20 rounded-lg flex items-center justify-between">
-                    <span className="text-xs font-bold text-foreground uppercase tracking-wider">Estimated Work Order Value</span>
+                    <span className="text-xs font-bold text-foreground uppercase tracking-wider">Order value (before GST)</span>
                     <span className="text-sm font-extrabold text-primary">
                       {fmt(woForm.items.reduce((sum, it) => sum + (Number(it.quantity) || 0) * (Number(it.rate) || 0), 0))}
                     </span>
@@ -1229,7 +1532,7 @@ export default function SubconPage() {
                   onClick={handleSaveWorkorder}
                   className="px-5 py-2 bg-primary hover:bg-primary/95 text-white text-xs font-bold rounded-lg transition-all cursor-pointer"
                 >
-                  {editingWoId ? "Save Changes" : "Create Workorder"}
+                  {editingWoId ? "Save changes" : "Create work order"}
                 </button>
               </div>
             </div>
@@ -1242,7 +1545,7 @@ export default function SubconPage() {
             <div className="bg-card w-full max-w-md h-full border-l border-border-custom shadow-2xl p-6 flex flex-col justify-between overflow-y-auto" onClick={e => e.stopPropagation()}>
               <div>
                 <div className="flex items-center justify-between pb-4 border-b border-border-custom mb-5">
-                  <h2 className="text-sm font-bold text-foreground uppercase tracking-wider">Create Subcontractor</h2>
+                  <h2 className="text-sm font-bold text-foreground uppercase tracking-wider">{editingSubId ? "Edit subcontractor" : "Add subcontractor"}</h2>
                   <button onClick={() => setShowAddPartyDrawer(false)} className="text-muted hover:text-foreground cursor-pointer"><Icon name="close" className="w-5 h-5" /></button>
                 </div>
 
@@ -1251,7 +1554,7 @@ export default function SubconPage() {
                     <label className="text-[10px] text-muted uppercase font-bold block mb-1">Subcontractor Name*</label>
                     <input
                       type="text"
-                      placeholder="e.g. Yash Earthworks"
+                      placeholder="e.g. Shree Piling Works"
                       value={partyForm.name}
                       onChange={e => setPartyForm({ ...partyForm, name: e.target.value })}
                       className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground focus:outline-none focus:border-primary"
@@ -1328,7 +1631,7 @@ export default function SubconPage() {
                   <div>
                     <label className="text-[10px] text-muted uppercase font-bold block mb-1">Address</label>
                     <textarea
-                      placeholder="Corporate address"
+                      placeholder="Office address"
                       value={partyForm.address}
                       onChange={e => setPartyForm({ ...partyForm, address: e.target.value })}
                       className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground focus:outline-none focus:border-primary"
@@ -1344,7 +1647,7 @@ export default function SubconPage() {
                   onClick={handleSaveParty}
                   className="flex-1 py-2.5 bg-primary text-white font-bold rounded-lg hover:bg-primary/95 text-xs transition-all"
                 >
-                  Create Subcontractor
+                  {editingSubId ? "Save changes" : "Add subcontractor"}
                 </button>
                 <button onClick={() => setShowAddPartyDrawer(false)} className="px-4 py-2.5 rounded-lg border border-border-custom text-muted hover:text-foreground hover:border-white/20 text-xs">Cancel</button>
               </div>

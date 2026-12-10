@@ -4,7 +4,7 @@ import {  getApiHost , readErrorDetail, detailToMessage} from "@/lib/api";
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { useProject } from "@/context/ProjectContext";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { authHeaders, downloadWithAuth, formatLabel, formatDate, fmtINR as fmtAmount } from "@/lib/siteflow";
 import PageShell from "@/components/layout/PageShell";
 import PageHeader from "@/components/PageHeader";
@@ -83,7 +83,8 @@ interface WorkOrder {
   subcontractor: string;
   item: string;
   value: number;
-  status: "Active" | "Completed" | "Draft";
+  billed: number;
+  status: string;
   date: string;
 }
 
@@ -100,6 +101,7 @@ interface DebitCreditNote {
 
 export default function SubcontractorBillingPage() {
   const { company_id } = useParams();
+  const router = useRouter();
   const companyId = company_id || "demo-company";
   const { activeProjectId, projects, projectsLoadingState } = useProject();
   // Bills belong to a site. Only a real site of this company counts as picked:
@@ -158,8 +160,9 @@ export default function SubcontractorBillingPage() {
           woNumber: wo.wo_number,
           subcontractorId: String(wo.subcontractor_id || ""),
           subcontractor: wo.subcontractor_name || nameMap[wo.subcontractor_id] || "Unassigned",
-          item: wo.items && wo.items.length > 0 ? wo.items[0].description || wo.terms : wo.terms || "—",
+          item: (wo.items || []).map((it: { description?: string | null }) => it.description).filter(Boolean).join(", ") || "—",
           value: wo.estimated_work_amount,
+          billed: Number(wo.billed_amount) || 0,
           status: wo.status === "active" ? "Active" : wo.status,
           date: wo.wo_date || "",
         }));
@@ -367,11 +370,6 @@ export default function SubcontractorBillingPage() {
   }, [companyId]);
 
   // New Work Order Modal & Forms
-  const [showWOModal, setShowWOModal] = useState(false);
-  const [newWONum, setNewWONum] = useState("");
-  const [newWOSub, setNewWOSub] = useState("");
-  const [newWOItem, setNewWOItem] = useState("");
-  const [newWOValue, setNewWOValue] = useState(150000);
 
   // New Bill Modal & Forms
   const [showBillModal, setShowBillModal] = useState(false);
@@ -394,6 +392,19 @@ export default function SubcontractorBillingPage() {
   // rendered no custom-field inputs at all, so a single required field on that
   // entity type made every RA bill impossible to submit.
   const billCustomFields = useCustomFields(String(companyId), "bill");
+
+  // "Raise bill" on a work order, and Finance's Sub Con Bill, land here with
+  // the bill form open and the subcontractor and order filled in.
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    if (q.get("tab") !== "ra-bills" || q.get("new") !== "1") return;
+    const t = setTimeout(() => {
+      setNewBillSub(q.get("sub") || "");
+      setNewBillWo(q.get("wo") || "");
+      setShowBillModal(true);
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
 
   const fetchNextInvoiceNumber = async (docType: string = "subcon") => {
     if (!companyId || companyId === "demo-company") return;
@@ -542,45 +553,15 @@ export default function SubcontractorBillingPage() {
     !pretaxDeductionOrder
   );
 
-  const handleCreateWO = async () => {
-    if (!newWOSub) {
-      alert("Select a subcontractor before submitting the work order.");
-      return;
-    }
-    const subconId = newWOSub;
-    try {
-      const res = await fetch(`${getApiHost()}/apis/v3/billing/work-orders`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...(authHeaders() || {}) },
-        body: JSON.stringify({
-          company_id: companyId,
-          project_id: projectId,
-          subcontractor_id: subconId,
-          wo_number: newWONum.trim() || null,
-          wo_date: new Date().toISOString(),
-          items: [
-            {
-              boq_item_id: null,
-              task_id: null,
-              quantity: 1,
-              rate: newWOValue
-            }
-          ],
-          terms: newWOItem
-        })
-      });
-      if (res.ok) {
-        fetchWorkOrders(subconNameMap);
-        setShowWOModal(false);
-        setNewWOItem("");
-        setNewWONum("");
-      } else {
-        const err = await readErrorDetail(res);
-        alert(err || 'Action failed');
-      }
-    } catch (e) {
-      console.error("Failed to create work order", e);
-    }
+  // Work orders are written on the Subcontractors page, where each line is
+  // tied to a BOQ item, a task or a description. The short form that stood
+  // here put the scope in the terms and priced everything as one lump.
+  const goToNewWorkOrder = () => router.push(`/c/${companyId}/d/subcon?create_wo=true`);
+
+  const openBillFor = (subId: string, woId: string) => {
+    setNewBillSub(subId);
+    setNewBillWo(woId);
+    setShowBillModal(true);
   };
 
   const handleCreateBill = async () => {
@@ -782,7 +763,7 @@ export default function SubcontractorBillingPage() {
           ) : (
           <button
             onClick={() => {
-              if (tab === "wo") setShowWOModal(true);
+              if (tab === "wo") goToNewWorkOrder();
               else setShowBillModal(true);
             }}
             className="flex items-center gap-1.5 whitespace-nowrap rounded-md bg-primary px-3.5 py-1.5 text-xs font-bold text-white hover:opacity-90 transition-all cursor-pointer"
@@ -1161,7 +1142,7 @@ export default function SubcontractorBillingPage() {
             <div className="space-y-6">
               <div className="bg-card border border-border-custom rounded-lg overflow-hidden">
                 <div className="px-5 py-4 border-b border-border-custom">
-                  <h2 className="text-xs font-bold uppercase tracking-wider text-muted">Active Work Orders</h2>
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-muted">Work Orders</h2>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs text-left">
@@ -1169,10 +1150,12 @@ export default function SubcontractorBillingPage() {
                       <tr className="border-b border-border-custom text-muted">
                         <th className="px-5 py-3 font-bold">WO Number</th>
                         <th className="px-5 py-3 font-bold">Subcontractor</th>
-                        <th className="px-5 py-3 font-bold">Work Scope / Details</th>
-                        <th className="px-5 py-3 font-bold">Estimated WO Amount</th>
-                        <th className="px-5 py-3 font-bold">Date Issued</th>
+                        <th className="px-5 py-3 font-bold">Work</th>
+                        <th className="px-5 py-3 font-bold">Order value</th>
+                        <th className="px-5 py-3 font-bold">Billed</th>
+                        <th className="px-5 py-3 font-bold">Date</th>
                         <th className="px-5 py-3 font-bold">Status</th>
+                        <th className="px-5 py-3 font-bold"></th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1182,26 +1165,43 @@ export default function SubcontractorBillingPage() {
                           <td className="px-5 py-3.5 text-foreground font-semibold">{wo.subcontractor}</td>
                           <td className="px-5 py-3.5 text-muted">{wo.item}</td>
                           <td className="px-5 py-3.5 font-bold text-foreground">{fmtAmount(wo.value)}</td>
+                          <td className="px-5 py-3.5 text-muted">
+                            {fmtAmount(wo.billed)}
+                            {wo.status !== "cancelled" && wo.value - wo.billed > 0.005 && (
+                              <span className="block text-[10px]">{fmtAmount(wo.value - wo.billed)} left</span>
+                            )}
+                          </td>
                           <td className="px-5 py-3.5 text-muted">{formatDate(wo.date)}</td>
                           <td className="px-5 py-3.5">
-                            <Badge tone={wo.status === "Completed" ? "success" : "info"} className="uppercase font-bold">
+                            <Badge tone={wo.status === "cancelled" ? "danger" : "info"} className="uppercase font-bold">
                               {formatLabel(wo.status)}
                             </Badge>
+                          </td>
+                          <td className="px-5 py-3.5 text-right">
+                            {wo.status !== "cancelled" && wo.value - wo.billed > 0.005 && (
+                              <button
+                                type="button"
+                                onClick={() => openBillFor(wo.subcontractorId, wo.id)}
+                                className="px-2.5 py-1 rounded border border-border-custom text-[11px] font-semibold text-foreground hover:bg-elevated cursor-pointer whitespace-nowrap"
+                              >
+                                Raise bill
+                              </button>
+                            )}
                           </td>
                         </tr>
                       ))}
                       {workOrders.length === 0 && billingLoading && (
-                        <tr><td colSpan={6} className="p-8 text-center text-muted text-sm">Loading work orders...</td></tr>
+                        <tr><td colSpan={8} className="p-8 text-center text-muted text-sm">Loading work orders...</td></tr>
                       )}
                       {workOrders.length === 0 && !billingLoading && (
                         <tr>
-                          <td colSpan={6} className="p-8">
+                          <td colSpan={8} className="p-8">
                             <EmptyState
                               title="No work orders found"
                               description="Create contractor work orders to formalize scopes of work and manage progress billing."
                               action={{
                                 label: "+ Create Work Order",
-                                onClick: () => setShowWOModal(true),
+                                onClick: goToNewWorkOrder,
                               }}
                             />
                           </td>
@@ -1289,75 +1289,6 @@ export default function SubcontractorBillingPage() {
           </PageShell>
         </div>
       </div>
-
-      {/* Modal: Create Work Order */}
-      {showWOModal && (
-        <div className="fixed inset-0 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-          <div className="max-h-[calc(100dvh-2rem)] overflow-y-auto bg-card border border-border-custom rounded-lg w-full max-w-md border border-border-custom rounded-md p-6 space-y-4">
-            <div>
-              <h3 className="text-sm font-extrabold text-foreground">Create Work Order (WO)</h3>
-              <p className="text-xs text-muted mt-1">Issue a formal contract scope for labor works.</p>
-            </div>
-
-            <div className="space-y-3">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div>
-                  <label className="text-[10px] uppercase font-bold text-muted block mb-1">WO Number</label>
-                  <input
-                    type="text"
-                    value={newWONum}
-                    onChange={(e) => setNewWONum(e.target.value)}
-                    placeholder="Leave blank for the next number"
-                    className="w-full bg-card border border-border-custom rounded-md px-3 py-2 text-xs text-foreground outline-none focus:border-secondary font-sans"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] uppercase font-bold text-muted block mb-1">Subcontractor</label>
-                  <select
-                    value={newWOSub}
-                    onChange={(e) => setNewWOSub(e.target.value)}
-                    className="w-full bg-card border border-border-custom rounded-md px-3 py-2 text-xs text-foreground outline-none focus:border-secondary font-semibold"
-                  >
-                    <option value="">Select subcontractor</option>
-                    {subcontractors.map((s) => (
-                      <option key={s.company_team_id} value={s.company_team_id}>{s.name}</option>
-                    ))}
-                  </select>
-                  {subcontractors.length === 0 && (
-                    <FieldHint text="No subcontractors yet. Add one in Subcontractors." href={`/c/${companyId}/d/subcon`} linkLabel="Go to Subcontractors" />
-                  )}
-                </div>
-              </div>
-
-              <div>
-                <label className="text-[10px] uppercase font-bold text-muted block mb-1">Work Description / Scope</label>
-                <textarea
-                  value={newWOItem}
-                  onChange={(e) => setNewWOItem(e.target.value)}
-                  placeholder="Bricklaying, plastering, or BBS detailing..."
-                  rows={2}
-                  className="w-full bg-card border border-border-custom rounded-md px-3 py-2 text-xs text-foreground outline-none focus:border-secondary"
-                />
-              </div>
-
-              <div>
-                <label className="text-[10px] uppercase font-bold text-muted block mb-1">Total Estimated Value (₹)</label>
-                <input
-                  type="number"
-                  value={newWOValue}
-                  onChange={(e) => setNewWOValue(parseInt(e.target.value))}
-                  className="w-full bg-card border border-border-custom rounded-md px-3 py-2 text-xs text-foreground outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="flex gap-3 justify-end pt-2">
-              <button onClick={() => setShowWOModal(false)} className="px-4 py-2 rounded-md border border-border-custom text-xs font-bold hover:bg-elevated cursor-pointer">Cancel</button>
-              <button onClick={handleCreateWO} className="bg-primary hover:opacity-90 text-white px-5 py-2 rounded-md text-xs font-bold cursor-pointer">Submit WO</button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Modal: Create RA Bill (with interactive math engine preview) */}
       {showBillModal && (
