@@ -1260,6 +1260,8 @@ class TransactionRow(BaseModel):
     approval: str = "pending"
     paid_amount: float = 0.0
     balance_due: float = 0.0
+    # How a payment moved (cash, bank transfer, UPI, cheque); empty for bills.
+    mode: str = ""
 
     class Config:
         from_attributes = True
@@ -1388,6 +1390,7 @@ def get_company_transactions(
             approval=p.approval_flag or "pending",
             paid_amount=amt,
             balance_due=float(p.unsettled_amount or 0.0),
+            mode=p.payment_method or "",
         ))
 
     # Company balance = cash wallet + all bank account balances

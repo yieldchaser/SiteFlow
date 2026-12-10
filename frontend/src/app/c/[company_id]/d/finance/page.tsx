@@ -40,7 +40,12 @@ interface Transaction {
   kind?: "bill" | "payment";
   approval?: string;
   paid_amount?: number;
+  details?: string;
+  mode?: string;
 }
+
+// The fields the transaction list reads to label a row.
+type TxnRowLite = { status?: string; kind?: string; type?: string; details?: string; mode?: string; ref?: string };
 
 interface LedgerEntry {
   id: string;
@@ -1520,6 +1525,20 @@ export default function FinancePage() {
               if (k === "partially paid" || k === "pending") return "bg-warning/10 text-warning border border-warning/20";
               return "bg-danger/10 text-danger border border-danger/20";
             };
+            // A payment's own status is its approval flag, so a bare "Pending"
+            // left people asking pending what. Say it.
+            const statusText = (t: TxnRowLite) => {
+              const k = String(t.status || "").toLowerCase();
+              if (k === "pending" || (t.kind === "payment" && !["approved", "auto_approved"].includes(k))) return "Waiting approval";
+              if (k === "auto_approved") return "Approved";
+              return formatLabel(t.status);
+            };
+            const rowDetails = (t: TxnRowLite) => {
+              if (t.details && t.details !== "\u2014") return t.details;
+              if (t.kind !== "payment") return "";
+              const bits = [t.type === "Payment In" ? "Received" : "Paid", t.mode ? `by ${formatLabel(t.mode).toLowerCase()}` : "", t.ref ? `(ref ${t.ref})` : ""];
+              return bits.filter(Boolean).join(" ");
+            };
             const sumCell = (v: number) =>
               txnLoad === "loading" ? (
                 <Skeleton className="w-16 h-4 inline-block align-middle" />
@@ -1537,12 +1556,12 @@ export default function FinancePage() {
               {/* Three Summary Cards */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="bg-card border border-border-custom rounded-lg p-4">
-                  <div className="text-[10px] font-bold text-muted uppercase tracking-wider">Total Invoice</div>
+                  <div className="text-[10px] font-bold text-muted uppercase tracking-wider">Billed to clients</div>
                   <div className="text-xl font-extrabold text-foreground mt-1">{sumCell(view.total_invoice)}</div>
                   <div className="text-[10px] text-danger mt-1">Still to collect: {money(view.unpaid_invoice)}</div>
                 </div>
                 <div className="bg-card border border-border-custom rounded-lg p-4">
-                  <div className="text-[10px] font-bold text-muted uppercase tracking-wider">Total Expense</div>
+                  <div className="text-[10px] font-bold text-muted uppercase tracking-wider">Bills from suppliers and subcontractors</div>
                   <div className="text-xl font-extrabold text-foreground mt-1">{sumCell(view.total_expense)}</div>
                   <div className="text-[10px] text-danger mt-1">Still to pay: {money(view.unpaid_expense)}</div>
                 </div>
@@ -1564,7 +1583,10 @@ export default function FinancePage() {
                     <button onClick={() => setTxnAllProjects(true)} className={`px-3 py-1 cursor-pointer ${txnAllProjects ? "bg-primary text-white" : "bg-card text-foreground hover:bg-elevated"}`}>All projects</button>
                   </div>
                 )}
-                <input type="date" value={txnDateFilter} onChange={(e) => setTxnDateFilter(e.target.value)} className="py-1 px-2 border border-border-custom bg-card hover:bg-elevated rounded text-[11px] text-foreground focus:outline-none" />
+                <input type="month" aria-label="Month" title="Show one month" value={txnDateFilter} onChange={(e) => setTxnDateFilter(e.target.value)} className="py-1 px-2 border border-border-custom bg-card hover:bg-elevated rounded text-[11px] text-foreground focus:outline-none" />
+                {txnDateFilter && (
+                  <button onClick={() => setTxnDateFilter("")} className="text-[11px] text-primary hover:underline cursor-pointer">All months</button>
+                )}
                 <button onClick={() => setShowUnbilledOnly(!showUnbilledOnly)} className={`py-1 px-3 border border-border-custom hover:bg-elevated rounded text-[11px] font-medium transition-all flex items-center gap-1 cursor-pointer ${showUnbilledOnly ? "text-primary border-primary/60" : "text-foreground"}`}>
                   <Icon name="trolley" className="w-3.5 h-3.5" /> Unpaid Material Bills <span className="bg-primary/20 text-primary text-[9px] font-bold px-1.5 py-0.5 rounded-full">{unbilledCount}</span>
                 </button>
@@ -1586,6 +1608,7 @@ export default function FinancePage() {
                 <table className="w-full text-xs text-left">
                   <thead className="bg-input/60 text-muted uppercase text-[10px] tracking-wider">
                     <tr>
+                      <th className="p-3 font-semibold w-24">Date</th>
                       <th className="p-3 font-semibold">Party</th>
                       <th className="p-3 font-semibold">Details</th>
                       <th className="p-3 font-semibold text-right">Amount (₹)</th>
@@ -1594,12 +1617,13 @@ export default function FinancePage() {
                   </thead>
                   <tbody className="divide-y divide-border-custom/40">
                     {filtered.length === 0 && (
-                      <tr><td colSpan={4} className="p-6 text-center text-muted">
-                        {txnLoad === "loading" ? "Loading transactions..." : txnLoad === "error" ? "Could not load transactions." : (txnAllProjects || !projectId ? "No transactions yet." : "No transactions on this project yet.")}
+                      <tr><td colSpan={5} className="p-6 text-center text-muted">
+                        {txnLoad === "loading" ? "Loading transactions..." : txnLoad === "error" ? "Could not load transactions." : (txnDateFilter || searchQuery || showUnbilledOnly || showPendingOnly ? "Nothing matches these filters." : txnAllProjects || !projectId ? "No transactions yet." : "No transactions on this project yet.")}
                       </td></tr>
                     )}
                     {filtered.map((t: any, i: number) => (
                       <tr key={i} className="hover:bg-elevated/40 transition-all cursor-pointer" onClick={() => setSelectedVoucher(t)}>
+                        <td className="p-3 text-muted whitespace-nowrap">{t.date ? formatDate(t.date) : ""}</td>
                         <td className="p-3">
                           <div className="font-bold text-foreground">{t.party}</div>
                           {/* Some rows carry the raw enum ("expense", "payment_in")
@@ -1608,7 +1632,7 @@ export default function FinancePage() {
                           <div className="text-[10px] text-muted">{formatLabel(t.type)}</div>
                         </td>
                         <td className="p-3 text-foreground">
-                          {t.details}
+                          {rowDetails(t)}
                           {t.project_id ? <span className="text-[10px] text-muted block">Project: {t.project_name || String(t.project_id).slice(0, 8)}</span> : null}
                           {t.due_date && Number(t.balance_due || 0) > 0 ? (
                             t.due_date < today
@@ -1616,10 +1640,10 @@ export default function FinancePage() {
                               : <span className="text-[10px] text-warning block font-medium">Due {formatDate(t.due_date)}</span>
                           ) : null}
                         </td>
-                        <td className="p-3 text-right font-bold text-foreground">{money(t.amount)}</td>
+                        <td className={`p-3 text-right font-bold whitespace-nowrap ${t.type === "Payment In" ? "text-success" : "text-foreground"}`}>{money(t.amount)}</td>
                         <td className="p-3">
                           <div className="flex items-center gap-2">
-                            <span className={`text-[9px] px-1.5 py-0.5 rounded font-bold uppercase tracking-wider ${statusClass(t.status)}`}>{formatLabel(t.status)}</span>
+                            <span className={`text-[9px] px-1.5 py-0.5 rounded font-bold uppercase tracking-wider ${statusClass(statusText(t) === "Waiting approval" ? "pending" : t.status)}`}>{statusText(t)}</span>
                             {zohoConnected && (t.type === "Material Purchase" || t.type === "Subcon Bill") && (
                               <button
                                 onClick={(e) => { e.stopPropagation(); pushToZoho(t.id); }}
@@ -2649,8 +2673,8 @@ export default function FinancePage() {
 
       {/* ── Voucher Detail Drawer ── */}
       {selectedVoucher && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-end">
-          <div className="bg-background border-l border-border-custom w-full max-w-md h-full shadow-2xl flex flex-col overflow-hidden text-xs">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-end" onClick={() => setSelectedVoucher(null)}>
+          <div className="bg-background border-l border-border-custom w-full max-w-md h-full shadow-2xl flex flex-col overflow-hidden text-xs" onClick={(e) => e.stopPropagation()}>
             {(() => {
               const v = selectedVoucher;
               const cancelled = (v.status || "").toLowerCase() === "cancelled";
@@ -2670,16 +2694,21 @@ export default function FinancePage() {
 
             <div className="px-6 py-4 border-b border-border-custom flex items-center justify-between bg-background">
               <div>
-                <span className="text-[9px] uppercase tracking-wider font-extrabold text-primary">Voucher Details</span>
-                <h2 className="text-base font-extrabold text-foreground mt-1">{selectedVoucher.ref}</h2>
+                <span className="text-[9px] uppercase tracking-wider font-extrabold text-primary">{formatLabel(selectedVoucher.type || "Entry")}</span>
+                <h2 className="text-base font-extrabold text-foreground mt-1">{selectedVoucher.party || selectedVoucher.ref}</h2>
               </div>
               <button onClick={() => setSelectedVoucher(null)} className="text-muted hover:text-foreground cursor-pointer inline-flex items-center gap-1"><Icon name="close" className="w-4 h-4" /> Close</button>
             </div>
 
             <div className="flex-1 p-6 overflow-y-auto space-y-6">
               <div className="space-y-1 border-b border-border-custom pb-4">
-                <span className="text-muted uppercase text-[9px] tracking-wider block">Ledger Classification</span>
-                <strong className="text-foreground block mt-0.5 text-sm">{selectedVoucher.ledger}</strong>
+                <dl className="grid grid-cols-[7rem_1fr] gap-x-3 gap-y-1.5 text-xs">
+                  {selectedVoucher.date && (<><dt className="text-muted">Date</dt><dd className="text-foreground">{formatDate(selectedVoucher.date)}</dd></>)}
+                  {selectedVoucher.details && selectedVoucher.details !== "\u2014" && (<><dt className="text-muted">Details</dt><dd className="text-foreground">{selectedVoucher.details}</dd></>)}
+                  {selectedVoucher.mode && (<><dt className="text-muted">Paid by</dt><dd className="text-foreground">{formatLabel(selectedVoucher.mode)}</dd></>)}
+                  {selectedVoucher.ref && (<><dt className="text-muted">{selectedVoucher.kind === "bill" ? "Bill no." : "Reference"}</dt><dd className="text-foreground break-all">{selectedVoucher.ref}</dd></>)}
+                </dl>
+                {selectedVoucher.ledger && <strong className="text-foreground block mt-0.5 text-sm">{selectedVoucher.ledger}</strong>}
                 {selectedVoucher.cost_code && (
                   <Badge tone="primary" className="inline-flex mt-1.5 font-bold">Cost Code: {selectedVoucher.cost_code}</Badge>
                 )}
@@ -2704,8 +2733,8 @@ export default function FinancePage() {
                   <strong className="text-foreground mt-1 block text-sm">{inr((selectedVoucher.amount ?? 0))}</strong>
                 </div>
                 <div>
-                  <span className="text-muted block uppercase text-[9px] tracking-wider font-sans">{selectedVoucher.kind === "payment" ? "Not yet set against bills" : "Paid"}</span>
-                  <strong className="text-success mt-1 block text-sm">{inr((selectedVoucher.kind === "payment" ? (selectedVoucher.balance_due ?? 0) : (selectedVoucher.paid_amount ?? selectedVoucher.settled_amount ?? 0)))}</strong>
+                  <span className="text-muted block uppercase text-[9px] tracking-wider font-sans">{selectedVoucher.kind === "payment" ? "Not yet set against a bill" : "Paid"}</span>
+                  <strong className={`${selectedVoucher.kind === "payment" && Number(selectedVoucher.balance_due ?? 0) > 0 ? "text-warning" : "text-success"} mt-1 block text-sm`}>{inr((selectedVoucher.kind === "payment" ? (selectedVoucher.balance_due ?? 0) : (selectedVoucher.paid_amount ?? selectedVoucher.settled_amount ?? 0)))}</strong>
                 </div>
                 {selectedVoucher.kind !== "payment" && (
                   <div>
