@@ -538,6 +538,10 @@ class GoodsReceiptNote(Base):
     grn_number = Column(String(100), nullable=False)
     received_date = Column(DateTime(timezone=True), nullable=False)
     received_by = Column(UUID(as_uuid=True), ForeignKey("company_team.id"), nullable=True)
+    # The supplier's delivery challan and the truck / transit mixer it came on.
+    # Migration 20261210_000003_grn_challan_and_vehicle.sql.
+    challan_number = Column(String(100), nullable=True)
+    vehicle_number = Column(String(50), nullable=True)
     created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
 
 class GRNItem(Base):

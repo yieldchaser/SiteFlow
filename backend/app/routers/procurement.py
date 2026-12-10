@@ -149,6 +149,9 @@ class GRNCreateRequest(BaseModel):
     received_date: datetime
     received_by: Optional[UUID] = None
     items: List[GRNCreateItemSchema]
+    # The supplier's delivery challan and the vehicle it came on.
+    challan_number: Optional[str] = Field(None, max_length=100)
+    vehicle_number: Optional[str] = Field(None, max_length=50)
 
     @field_validator("received_date")
     @classmethod
@@ -174,6 +177,8 @@ class GRNResponse(BaseModel):
     received_by: Optional[UUID] = None
     created_at: datetime
     items: List[GRNResponseItemSchema] = []
+    challan_number: Optional[str] = None
+    vehicle_number: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -1162,6 +1167,8 @@ def get_grns(project_id: UUID, db: Session = Depends(get_db), _: None = Depends(
                 grn_number=g.grn_number,
                 received_date=g.received_date,
                 received_by=g.received_by,
+                challan_number=g.challan_number,
+                vehicle_number=g.vehicle_number,
                 created_at=g.created_at,
                 items=item_schemas
             )
@@ -1275,7 +1282,10 @@ def create_grn(req: GRNCreateRequest, db: Session = Depends(get_db), current_use
         grn_number=grn_number,
         received_date=req.received_date,
         # Nobody picked: the person entering the receipt received it.
-        received_by=req.received_by or membership.id
+        received_by=req.received_by or membership.id,
+        challan_number=(req.challan_number or "").strip() or None,
+        # Vehicle numbers are written many ways (mh 12 ab 1234); keep one form.
+        vehicle_number="".join(ch for ch in (req.vehicle_number or "").upper() if ch.isalnum()) or None,
     )
     db.add(grn)
     db.flush()
@@ -1386,6 +1396,8 @@ def create_grn(req: GRNCreateRequest, db: Session = Depends(get_db), current_use
         grn_number=grn.grn_number,
         received_date=grn.received_date,
         received_by=grn.received_by,
+        challan_number=grn.challan_number,
+        vehicle_number=grn.vehicle_number,
         created_at=grn.created_at,
         items=item_responses
     )

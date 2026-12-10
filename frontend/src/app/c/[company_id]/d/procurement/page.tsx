@@ -87,6 +87,8 @@ interface GRN {
   isBilled: boolean;
   isCancelled?: boolean;
   gatePhotoUrl?: string;
+  challanNumber?: string;
+  vehicleNumber?: string;
 }
 
 interface InventoryItem {
@@ -113,7 +115,7 @@ const GST_PRESETS = [0, 0.25, 3, 5, 12, 18, 28, 40];
 export default function ProcurementPage() {
   const { company_id } = useParams();
   const companyId = company_id || "demo-company";
-  const { activeProjectId } = useProject();
+  const { activeProjectId, projects } = useProject();
   const projectId = activeProjectId;
   const { quantityDecimalPlaces } = useCompanySettings();
 
@@ -323,6 +325,8 @@ export default function ProcurementPage() {
           }),
           isBilled: billedGrnIds.has(String(grn.id)),
           isCancelled: cancelledGrnIds.has(String(grn.id)),
+          challanNumber: grn.challan_number || "",
+          vehicleNumber: grn.vehicle_number || "",
           };
         });
         setGrns(mapped);
@@ -413,6 +417,11 @@ export default function ProcurementPage() {
   const [selectedPOForGRN, setSelectedPOForGRN] = useState<PO | null>(null);
   const [grnNum, setGrnNum] = useState("");
   const [grnReceivedBy, setGrnReceivedBy] = useState("");
+  // The supplier's delivery challan, the truck / transit mixer, and the day it
+  // arrived (a delivery is often entered the next morning).
+  const [grnChallan, setGrnChallan] = useState("");
+  const [grnVehicle, setGrnVehicle] = useState("");
+  const [grnDate, setGrnDate] = useState("");
   const [grnItemsChecked, setGrnItemsChecked] = useState<Record<string, boolean>>({});
   const [grnReceivedQtys, setGrnReceivedQtys] = useState<Record<string, string>>({});
   // D-010: gate photo upload removed until object storage exists
@@ -542,8 +551,29 @@ export default function ProcurementPage() {
     }
   };
 
+  // The rate last paid for a material on this site's orders, so a buyer does
+  // not have to dig out the previous PO to know what RMC or cement cost.
+  // How much of each PO line has arrived, from receipts that were not cancelled.
+  const receivedByPoItem = grns.reduce<Record<string, number>>((acc, g) => {
+    if (g.isCancelled) return acc;
+    for (const it of g.items) if (it.poItemId) acc[it.poItemId] = (acc[it.poItemId] || 0) + Number(it.qty || 0);
+    return acc;
+  }, {});
+
+  const lastRateFor = (name: string): { rate: number; vendor: string; date: string } | null => {
+    let best: { rate: number; vendor: string; date: string } | null = null;
+    for (const p of pos) {
+      if (p.status === "cancelled" || p.approvalFlag === "rejected") continue;
+      const line = p.items.find((i) => i.name === name && Number(i.rate) > 0);
+      if (line && (!best || p.date > best.date)) best = { rate: Number(line.rate), vendor: p.vendor, date: p.date };
+    }
+    return best;
+  };
+
   const openPOFromIndent = (ind: Indent) => {
     setPoIndent(ind);
+    // The supplier should deliver by the day the site asked for.
+    setNewPOExpectedDeliveryDate(ind.requiredBy || "");
     // An indent can be split between suppliers: offer only what the orders
     // already raised for it have not covered.
     const ordered: Record<string, number> = {};
@@ -556,7 +586,7 @@ export default function ProcurementPage() {
       name: it.name,
       qty: left,
       unit: it.unit,
-      rate: 0,
+      rate: lastRateFor(it.name)?.rate || 0,
       tax_pct: materials.find(m => m.name === it.name)?.gst_rate ?? 18,
     })));
     setShowPOModal(true);
@@ -791,8 +821,10 @@ export default function ProcurementPage() {
           project_id: projectId,
           po_id: selectedPOForGRN.id,
           ...(grnNum.trim() ? { grn_number: grnNum.trim() } : {}),
-          received_date: todayLocalISO(),
+          received_date: grnDate || todayLocalISO(),
           received_by: grnReceivedBy || null,
+          challan_number: grnChallan.trim() || null,
+          vehicle_number: grnVehicle.trim() || null,
           items: receivedItems.map((item) => ({ po_item_id: item.id, received_qty: item.qty })),
         }),
       });
@@ -813,6 +845,9 @@ export default function ProcurementPage() {
     setShowGRNModal(false);
     setSelectedPOForGRN(null);
     setGrnReceivedBy("");
+    setGrnChallan("");
+    setGrnVehicle("");
+    setGrnDate("");
     fetchProcurementData();
   };
 
@@ -978,7 +1013,7 @@ export default function ProcurementPage() {
                 <div>
                   <h2 className="text-xs font-bold text-muted uppercase tracking-wider">Indent & Requisitions</h2>
                   <p className="text-[10px] text-muted mt-0.5">
-                    {indentScope === "company" ? "Showing all indents across all company projects" : "Showing indents for currently active project"}
+                    {indentScope === "company" ? "Requests from every site" : `Requests from ${projects.find((p) => p.id === projectId)?.project_name || projects.find((p) => p.id === projectId)?.name || "this site"}`}
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5 bg-card border border-border-custom p-1 rounded-lg">
@@ -1008,7 +1043,9 @@ export default function ProcurementPage() {
                   </button>
                 </div>
               </div>
-              {indents.length === 0 ? (
+              {indents.length === 0 && loadedFor !== projectId ? (
+                <div className="p-8 text-center text-muted text-sm">Loading requests...</div>
+              ) : indents.length === 0 ? (
                 <EmptyState
                   title={indentScope === "company" ? "No company indents found" : "No project indents found"}
                   description={indentScope === "company" ? "No requisitions have been raised across any company projects." : "Create your first material requisition to request site materials from procurement."}
@@ -1045,8 +1082,9 @@ export default function ProcurementPage() {
                               {stock && (() => {
                                 const avail = stock.onHand - stock.reserved;
                                 return (
-                                  <span className={`text-[10px] px-2 py-0.5 rounded font-sans ${avail < 0 ? "bg-danger/10 text-danger border border-danger/20 font-bold" : "bg-elevated text-muted"}`}>
-                                    avail: <span className={`font-bold ${avail < 0 ? "text-danger" : "text-foreground"}`}>{avail}</span>
+                                  <span title="Stock at this site, and how much of it is not already kept for an approved request"
+                                    className={`text-[10px] px-2 py-0.5 rounded font-sans ${avail < 0 ? "bg-danger/10 text-danger border border-danger/20 font-bold" : "bg-elevated text-muted"}`}>
+                                    {stock.onHand} at site, free <span className={`font-bold ${avail < 0 ? "text-danger" : "text-foreground"}`}>{avail}</span>
                                     {avail < 0 && <span className="ml-1 text-[9px] font-normal">(needs reconciling)</span>}
                                   </span>
                                 );
@@ -1066,6 +1104,16 @@ export default function ProcurementPage() {
                         {ind.notes && <div className="text-muted">For: {ind.notes}</div>}
                       </div>
                     )}
+
+                    {(() => {
+                      const ordered = pos.filter((p) => p.indentId === ind.id && p.status !== "cancelled");
+                      if (!ordered.length) return null;
+                      return (
+                        <div className="text-[11px] text-muted">
+                          Ordered on {ordered.map((p) => `${p.poNumber}${p.vendor && p.vendor !== "—" ? ` (${p.vendor})` : ""}`).join(", ")}
+                        </div>
+                      );
+                    })()}
 
                     <div className="flex justify-between items-center pt-2 border-t border-border-custom text-[11px] text-muted">
                       <span>{ind.requestedBy === "Not recorded" ? "Raised" : `By ${ind.requestedBy}`} on {formatDate(ind.date)}</span>
@@ -1105,7 +1153,6 @@ export default function ProcurementPage() {
                         <th className="px-5 py-3 font-semibold">PO No.</th>
                         <th className="px-5 py-3 font-semibold">Vendor</th>
                         <th className="px-5 py-3 font-semibold">Item Line(s)</th>
-                        <th className="px-5 py-3 font-semibold">Approval</th>
                         <th className="px-5 py-3 font-semibold">Status</th>
                         <th className="px-5 py-3 font-semibold text-right">Total Amount</th>
                         <th className="px-5 py-3 font-semibold text-right">Action</th>
@@ -1114,11 +1161,11 @@ export default function ProcurementPage() {
                     <tbody>
                       {pos.length === 0 && loadedFor !== projectId ? (
                         <tr>
-                          <td colSpan={7} className="p-8 text-center text-muted text-sm">Loading purchase orders...</td>
+                          <td colSpan={6} className="p-8 text-center text-muted text-sm">Loading purchase orders...</td>
                         </tr>
                       ) : pos.length === 0 ? (
                         <tr>
-                          <td colSpan={7} className="p-8">
+                          <td colSpan={6} className="p-8">
                             <EmptyState
                               title="No purchase orders found"
                               description="Create purchase orders to procure materials and equipment from suppliers."
@@ -1135,38 +1182,52 @@ export default function ProcurementPage() {
                             <td className="px-5 py-3 font-sans text-foreground whitespace-nowrap">
                               <div className="font-bold text-foreground">{po.poNumber}</div>
                               <div className="text-[10px] text-muted font-normal">Date: {formatDate(po.date)}</div>
-                              {po.expectedDeliveryDate && (
-                                <div className="text-[10px] text-primary font-medium mt-0.5">Exp: {formatDate(po.expectedDeliveryDate)}</div>
+                              {po.expectedDeliveryDate && (() => {
+                                const late = !["received", "closed", "cancelled"].includes(po.status) && po.expectedDeliveryDate.slice(0, 10) < todayLocalISO();
+                                return (
+                                  <div className={`text-[10px] font-medium mt-0.5 ${late ? "text-danger font-bold" : "text-primary"}`}>
+                                    Due {formatDate(po.expectedDeliveryDate)}{late ? " (late)" : ""}
+                                  </div>
+                                );
+                              })()}
+                              {po.indentId && indents.find((ind) => ind.id === po.indentId) && (
+                                <div className="text-[10px] text-muted mt-0.5">For {indents.find((ind) => ind.id === po.indentId)?.indentNumber}</div>
                               )}
                             </td>
-                            <td className="px-5 py-3 text-foreground whitespace-nowrap">{po.vendor}</td>
-                            <td className="px-5 py-3 space-y-1">
+                            <td className="px-5 py-3 text-foreground min-w-[8rem]">{po.vendor}</td>
+                            <td className="px-5 py-3 space-y-1 min-w-[13rem]">
                               {po.items.map((item, i) => (
                                 <div key={i} className="text-muted text-xs">
                                   <span className="font-semibold text-foreground">{item.name}</span>{" "}
-                                  <span className="text-muted">{item.qty} {item.unit} @ ₹{item.rate.toLocaleString("en-IN")}</span>
+                                  <span className="text-muted whitespace-nowrap">{item.qty} {item.unit} @ ₹{item.rate.toLocaleString("en-IN")}</span>
+                                  {po.status === "partial" && item.id && (
+                                    <span className={`text-[10px] ml-1 whitespace-nowrap font-semibold ${(receivedByPoItem[item.id] || 0) >= item.qty ? "text-success" : "text-warning"}`}>
+                                      {(receivedByPoItem[item.id] || 0) >= item.qty ? "all received" : `${receivedByPoItem[item.id] || 0} received`}
+                                    </span>
+                                  )}
                                   {typeof item.tax_pct === "number" && item.tax_pct > 0 ? (
-                                    <span className="text-[10px] ml-1 bg-elevated px-1.5 py-0.2 rounded text-muted font-medium border border-border-custom">+{item.tax_pct}% GST</span>
+                                    <span className="text-[10px] ml-1 bg-elevated px-1.5 py-0.2 rounded text-muted font-medium border border-border-custom whitespace-nowrap">+{item.tax_pct}% GST</span>
                                   ) : (
                                     <span className="text-[10px] ml-1 bg-elevated px-1.5 py-0.2 rounded text-muted border border-border-custom">0% Tax</span>
                                   )}
                                 </div>
                               ))}
                             </td>
-                            <td className="px-5 py-3">
-                              <Badge tone={po.approvalFlag === "approved" ? "success" : po.approvalFlag === "rejected" ? "danger" : "warning"} className="uppercase font-bold">{formatLabel(po.approvalFlag)}</Badge>
-                            </td>
-                            <td className="px-5 py-3">
-                              <Badge tone={(po.status === "received" || po.status === "closed") ? "success" : "primary"} className="uppercase font-bold">{formatLabel(po.status)}</Badge>
+                            <td className="px-5 py-3 space-y-1">
+                              {/* Approval shows only while it still matters: waiting or refused. */}
+                              {po.approvalFlag !== "approved" && po.status !== "cancelled" ? (
+                                <Badge tone={po.approvalFlag === "rejected" ? "danger" : "warning"} className="uppercase font-bold whitespace-nowrap">{po.approvalFlag === "rejected" ? "Rejected" : "Waiting approval"}</Badge>
+                              ) : (
+                                <Badge tone={(po.status === "received" || po.status === "closed") ? "success" : "primary"} className="uppercase font-bold whitespace-nowrap">{formatLabel(po.status)}</Badge>
+                              )}
                             </td>
                             <td className="px-5 py-3 text-right font-sans whitespace-nowrap">
                               <div className="font-bold text-foreground">₹{po.totalAmount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
-                              <div className="text-[10px] text-muted font-normal">
-                                Sub: ₹{po.grossAmount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · Tax: ₹{po.taxAmount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                              </div>
+                              <div className="text-[10px] text-muted font-normal">Before GST ₹{po.grossAmount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                              <div className="text-[10px] text-muted font-normal">GST ₹{po.taxAmount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
                             </td>
-                            <td className="px-5 py-3 text-right whitespace-nowrap">
-                              <div className="flex gap-2 justify-end">
+                            <td className="px-5 py-3 text-right">
+                              <div className="flex flex-wrap gap-1.5 justify-end min-w-[9rem] max-w-[14rem] ml-auto [&>button]:whitespace-nowrap">
                                 <button
                                   type="button"
                                   onClick={async () => {
@@ -1383,7 +1444,7 @@ export default function ProcurementPage() {
                     <div className="flex items-center justify-between px-5 py-3 bg-warning/5 border-b border-warning/10">
                       <div className="flex items-center gap-3">
                         <span className="text-[9px] font-extrabold uppercase tracking-widest text-warning inline-flex items-center gap-1"><Icon name="warning" className="w-3 h-3" />Unbilled</span>
-                        <span className="text-xs font-bold text-foreground">{group.vendor}</span>
+                        <span className="text-xs font-bold text-foreground">{group.vendor || "Supplier not recorded on the PO"}</span>
                         <span className="text-[9px] text-muted">{group.grns.length} GRN{group.grns.length > 1 ? "s" : ""} pending</span>
                       </div>
                       <div className="text-right">
@@ -1413,6 +1474,11 @@ export default function ProcurementPage() {
                               <td className="px-5 py-3">
                                 <span className="font-sans font-bold text-foreground">{grn.grnNumber}</span>
                                 <span className="block text-[9px] text-muted mt-0.5">PO: {grn.poNumber}</span>
+                                {(grn.challanNumber || grn.vehicleNumber) && (
+                                  <span className="block text-[9px] text-muted">
+                                    {grn.challanNumber ? `Challan ${grn.challanNumber}` : ""}{grn.challanNumber && grn.vehicleNumber ? " · " : ""}{grn.vehicleNumber}
+                                  </span>
+                                )}
                               </td>
                               <td className="px-5 py-3 text-muted">{formatDate(grn.receivedDate)}</td>
                               <td className="px-5 py-3">
@@ -1607,6 +1673,21 @@ export default function ProcurementPage() {
                 </select>
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <label className="text-muted">Supplier challan no.</label>
+                  <input type="text" maxLength={100} value={grnChallan} onChange={(e) => setGrnChallan(e.target.value)} placeholder="From the delivery slip" className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground" />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-muted">Vehicle no.</label>
+                  <input type="text" maxLength={50} value={grnVehicle} onChange={(e) => setGrnVehicle(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))} placeholder="e.g. MH12AB1234" className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground" />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-muted">Received on</label>
+                  <input type="date" value={grnDate || todayLocalISO()} max={todayLocalISO()} onChange={(e) => setGrnDate(e.target.value)} className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground" />
+                </div>
+              </div>
+
               {/* Checklist list of PO items (Screen 5768) */}
               <div className="space-y-2">
                 <span className="text-muted font-bold block uppercase tracking-wider text-[10px]">Select Delivered PO Items</span>
@@ -1653,9 +1734,6 @@ export default function ProcurementPage() {
                 })}
               </div>
 
-              <div className="rounded-lg border border-dashed border-border-custom bg-elevated/30 p-3 text-center">
-                <p className="text-[10px] text-muted">Photos of the delivery cannot be attached yet.</p>
-              </div>
             </div>
 
             <div className="flex gap-2 justify-end border-t border-border-custom pt-4">
@@ -1715,7 +1793,7 @@ export default function ProcurementPage() {
             <div className="flex justify-between items-center border-b border-border-custom pb-2">
               <div>
                 <h3 className="text-xs font-extrabold text-foreground">Create Purchase Order (PO)</h3>
-                <p className="text-[10px] text-muted mt-0.5">{poIndent ? `For indent ${poIndent.indentNumber}. Quantities cannot go above what is still left to order on it.` : "Procurement order with line-item tax and vendor promised delivery date"}</p>
+                <p className="text-[10px] text-muted mt-0.5">{poIndent ? `For indent ${poIndent.indentNumber}${poIndent.notes ? ` (${poIndent.notes})` : ""}. Quantities cannot go above what is still left to order on it.` : "Procurement order with line-item tax and vendor promised delivery date"}</p>
               </div>
               <button onClick={closePOModal} className="text-muted hover:text-foreground cursor-pointer"><Icon name="close" className="w-5 h-5" /></button>
             </div>
@@ -1794,6 +1872,17 @@ export default function ProcurementPage() {
                         <input type="number" value={item.rate || ""} min="0"
                           onChange={e => { const next = [...poFormItems]; next[idx].rate = parseFloat(e.target.value) || 0; setPoFormItems(next); }}
                           className="w-full bg-input border border-border-custom rounded p-1 text-foreground text-[11px]" />
+                        {item.name && (() => {
+                          const last = lastRateFor(item.name);
+                          if (!last) return null;
+                          return (
+                            <button type="button" title="Use this rate"
+                              onClick={() => { const next = [...poFormItems]; next[idx].rate = last.rate; setPoFormItems(next); }}
+                              className="block text-left text-[9px] text-muted hover:text-primary cursor-pointer">
+                              Last paid ₹{last.rate.toLocaleString("en-IN")}{last.vendor && last.vendor !== "—" ? ` to ${last.vendor}` : ""} on {formatDate(last.date)}
+                            </button>
+                          );
+                        })()}
                       </div>
                       <div className="space-y-1">
                         <label className="text-muted text-[9px]">GST Tax %</label>
