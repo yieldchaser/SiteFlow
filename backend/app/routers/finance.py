@@ -995,7 +995,43 @@ def _company_party_team_ids(db, party_id: uuid.UUID):
     return team_ids
 
 
-def _library_party_nets(db, company_id: uuid.UUID, lp) -> tuple:
+def _company_party_team_map(db, company_id: uuid.UUID, parties) -> dict:
+    """Billing-side company_team ids for every party in one pass.
+
+    Same resolution as _company_party_team_ids (direct library_party_id link,
+    then a name match against company users) but batched: three queries total
+    instead of three per party. The company party list imports hundreds of
+    Tally ledgers at a time, so the per-party version turned one page load into
+    thousands of round trips.
+    """
+    pids = [p.id for p in parties]
+    team_map: dict = {pid: [] for pid in pids}
+    if not pids:
+        return team_map
+    for tid, lpid in (
+        db.query(CompanyTeam.id, CompanyTeam.library_party_id)
+        .filter(CompanyTeam.library_party_id.in_(pids))
+        .all()
+    ):
+        team_map.setdefault(lpid, []).append(tid)
+    empties = [p for p in parties if not team_map.get(p.id)]
+    if empties:
+        name_map: dict = {}
+        for tid, uname in (
+            db.query(CompanyTeam.id, User.name)
+            .join(User, User.id == CompanyTeam.user_id)
+            .filter(CompanyTeam.company_id == company_id)
+            .all()
+        ):
+            if uname:
+                name_map.setdefault(uname.strip().lower(), []).append(tid)
+        for p in empties:
+            if p.name:
+                team_map[p.id] = name_map.get(p.name.strip().lower(), [])
+    return team_map
+
+
+def _library_party_nets(db, company_id: uuid.UUID, lp, team_ids=None) -> tuple:
     """A library party's two ledgers across the whole company.
 
     pay_net: positive is an advance we paid them, negative is what we owe.
@@ -1006,12 +1042,16 @@ def _library_party_nets(db, company_id: uuid.UUID, lp) -> tuple:
     debit/credit notes. The company list used to count bills only, so a paid
     labour advance read "Settled", and it booked the opening balance the
     wrong way round: "Party will pay (To Pay)" showed as an advance paid.
+
+    team_ids may be passed in (from _company_party_team_map) to avoid a
+    per-party lookup; when None it is resolved here for single-party callers.
     """
     amount = float(lp.opening_balance or 0.0)
     # "pay": we owe them. "receive": they owe us.
     pay_net = -amount if lp.opening_balance_type == "pay" else 0.0
     recv_net = -amount if lp.opening_balance_type == "receive" else 0.0
-    team_ids = _company_party_team_ids(db, lp.id)
+    if team_ids is None:
+        team_ids = _company_party_team_ids(db, lp.id)
     if not team_ids:
         return pay_net, recv_net
     bills = db.query(Bill).filter(
@@ -1091,9 +1131,10 @@ class CompanyPartyResponse(BaseModel):
 def get_company_parties(company_id: uuid.UUID, db: Session = Depends(get_db), _: None = Depends(verify_company_access), current_user: User = Depends(get_current_user)):
     require_module_view(db, current_user, company_id, "finance")
     parties = db.query(LibraryParty).filter(LibraryParty.company_id == company_id).all()
+    team_map = _company_party_team_map(db, company_id, parties)
     result = []
     for lp in parties:
-        pay_net, recv_net = _library_party_nets(db, company_id, lp)
+        pay_net, recv_net = _library_party_nets(db, company_id, lp, team_ids=team_map.get(lp.id, []))
         advance_paid = round(max(0.0, pay_net), 2)
         to_pay = round(max(0.0, -pay_net), 2)
         advance_received = round(max(0.0, recv_net), 2)
