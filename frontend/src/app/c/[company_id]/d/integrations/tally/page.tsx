@@ -59,7 +59,7 @@ export default function TallyIntegrationPage() {
     }
   }, [companyId]);
 
-  const [tab, setTab] = useState<"agents" | "bank_mappings" | "ledger_mappings" | "sync_history">("agents");
+  const [tab, setTab] = useState<"agents" | "bank_mappings" | "ledger_mappings" | "sync_history" | "import_masters">("agents");
 
   // Ledger mappings state
   const [purchaseLedger, setPurchaseLedger] = useState("Purchase A/c");
@@ -108,6 +108,32 @@ export default function TallyIntegrationPage() {
   >([]);
 
   const [toastMessage, setToastMessage] = useState("");
+  // Import masters FROM Tally (one-time: brings existing suppliers, clients and
+  // banks into SiteFlow so a new company does not start blank).
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
+  const [importResult, setImportResult] = useState<any | null>(null);
+  const [importError, setImportError] = useState("");
+
+  async function runImport(dryRun: boolean) {
+    if (!importFile) { setImportError("Choose the Tally ledger XML file first."); return; }
+    setImportBusy(true); setImportError(""); if (!dryRun) setImportResult(null);
+    try {
+      const fd = new FormData();
+      fd.append("company_id", companyId);
+      fd.append("dry_run", dryRun ? "true" : "false");
+      fd.append("file", importFile);
+      const res = await fetch(`${getApiHost()}/apis/v3/tally/import-masters`, {
+        method: "POST", headers: authHeaders(), body: fd,
+      });
+      if (!res.ok) { setImportError(await readErrorDetail(res)); return; }
+      const data = await res.json();
+      setImportResult(data);
+      if (!dryRun) setToastMessage(`Imported ${data.parties_created} parties and ${data.banks_created} bank accounts from Tally.`);
+    } catch (e: any) {
+      setImportError(e?.message || "Import failed.");
+    } finally { setImportBusy(false); }
+  }
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -495,6 +521,7 @@ export default function TallyIntegrationPage() {
             { id: "bank_mappings", label: "Bank Mappings", icon: <Icon name="bank" className="w-3.5 h-3.5" /> },
             { id: "ledger_mappings", label: "Ledger & Expense Mappings", icon: <Icon name="settings" className="w-3.5 h-3.5" /> },
             { id: "sync_history", label: "Export Queue & Sync History", icon: <Icon name="receipt" className="w-3.5 h-3.5" /> },
+            { id: "import_masters", label: "Import from Tally", icon: <Icon name="inbox" className="w-3.5 h-3.5" /> },
           ]}
           activeTab={tab}
           onChange={(t) => setTab(t as any)}
@@ -1023,6 +1050,93 @@ export default function TallyIntegrationPage() {
                   </button>
                 </div>
               </form>
+            </div>
+          </div>
+        )}
+
+        {/* ── IMPORT MASTERS FROM TALLY TAB ── */}
+        {tab === "import_masters" && (
+          <div className="space-y-6 max-w-3xl">
+            <div className="bg-card border border-border-custom rounded-xl p-5 space-y-4">
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-foreground">Bring your Tally masters into SiteFlow</h3>
+                <p className="text-xs text-muted mt-2 leading-relaxed">
+                  Already keep your suppliers, clients and balances in Tally? Import them once so you do not type them again.
+                  In TallyPrime open <span className="font-semibold">Gateway of Tally &rarr; Masters &rarr; Export &rarr; Ledgers</span>,
+                  choose <span className="font-semibold">XML</span>, and upload that file here.
+                </p>
+                <ul className="text-xs text-muted mt-2 list-disc pl-4 space-y-1">
+                  <li>Suppliers (your Creditors) come in with their GSTIN, PAN and what you owe them.</li>
+                  <li>Clients (your Debtors) come in with what they owe you.</li>
+                  <li>Bank accounts come in with their balance.</li>
+                  <li>Salary, tax, asset and cash-in-hand ledgers are left out.</li>
+                </ul>
+              </div>
+
+              <div className="flex items-center gap-3 flex-wrap">
+                <input
+                  type="file"
+                  accept=".xml,text/xml,application/xml"
+                  onChange={(e) => { setImportFile(e.target.files?.[0] || null); setImportResult(null); setImportError(""); }}
+                  className="text-xs text-foreground file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-elevated file:text-foreground"
+                />
+              </div>
+
+              {importError && (
+                <div className="p-3 bg-danger/10 border border-danger/20 text-danger text-xs rounded-lg">{importError}</div>
+              )}
+
+              <div className="flex items-center gap-3">
+                <button
+                  onClick={() => runImport(true)}
+                  disabled={importBusy || !importFile}
+                  className="px-4 py-2 rounded-lg bg-elevated text-foreground text-xs font-semibold disabled:opacity-50"
+                >
+                  {importBusy ? "Reading..." : "Preview (no changes saved)"}
+                </button>
+                <button
+                  onClick={() => runImport(false)}
+                  disabled={importBusy || !importFile || !importResult}
+                  className="px-4 py-2 rounded-lg bg-primary text-white text-xs font-semibold disabled:opacity-50"
+                  title={!importResult ? "Preview first" : ""}
+                >
+                  {importBusy ? "Importing..." : "Import into SiteFlow"}
+                </button>
+              </div>
+
+              {importResult && (
+                <div className="border border-border-custom rounded-lg p-4 bg-elevated/30 text-xs space-y-2">
+                  <p className="font-semibold text-foreground">
+                    {importResult.dry_run ? "Preview — nothing saved yet" : "Imported"}
+                  </p>
+                  <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-muted">
+                    <span>Suppliers in file</span><span className="text-foreground font-medium">{importResult.suppliers_in_file}</span>
+                    <span>Clients in file</span><span className="text-foreground font-medium">{importResult.clients_in_file}</span>
+                    <span>Bank accounts in file</span><span className="text-foreground font-medium">{importResult.banks_in_file}</span>
+                    <span>{importResult.dry_run ? "Parties that would be created" : "Parties created"}</span><span className="text-foreground font-medium">{importResult.parties_created}</span>
+                    <span>Parties already in SiteFlow (skipped)</span><span className="text-foreground font-medium">{importResult.parties_skipped_existing}</span>
+                    <span>{importResult.dry_run ? "Banks that would be created" : "Banks created"}</span><span className="text-foreground font-medium">{importResult.banks_created}</span>
+                    <span>Total payable to suppliers</span><span className="text-foreground font-medium">&#8377;{Number(importResult.total_payable_to_suppliers).toLocaleString("en-IN")}</span>
+                    <span>Total receivable from clients</span><span className="text-foreground font-medium">&#8377;{Number(importResult.total_receivable_from_clients).toLocaleString("en-IN")}</span>
+                  </div>
+                  {Array.isArray(importResult.sample_new_parties) && importResult.sample_new_parties.length > 0 && (
+                    <div className="pt-2">
+                      <p className="text-muted">A few of the new parties:</p>
+                      <ul className="list-disc pl-4 text-foreground mt-1">
+                        {importResult.sample_new_parties.map((n: string, i: number) => <li key={i}>{n}</li>)}
+                      </ul>
+                    </div>
+                  )}
+                  {Array.isArray(importResult.cash_ledgers_not_imported) && importResult.cash_ledgers_not_imported.length > 0 && (
+                    <p className="text-muted pt-1">
+                      {importResult.cash_ledgers_not_imported.length} cash-in-hand ledger(s) (site imprest) were not imported — these are staff advances, not accounts.
+                    </p>
+                  )}
+                  {importResult.dry_run && importResult.parties_created > 0 && (
+                    <p className="text-primary font-medium pt-1">Looks right? Press "Import into SiteFlow" to save.</p>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         )}

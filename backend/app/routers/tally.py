@@ -2,7 +2,7 @@ import json
 import uuid
 from datetime import datetime
 from typing import List, Literal, Optional
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form
 from fastapi.responses import Response
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -12,8 +12,10 @@ from app.models import (
     TallyConnection, TallyAgent, TallyLedgerMapping, TallyPartyMapping,
     TallyCostCentreMapping, TallyBankMapping, TallySyncLog,
     Company, Bill, Payment, CompanyTeam, User, LibraryParty, Project,
+    BankAccount,
 )
 from app.tally_xml import build_tally_envelope
+from app.tally_import import parse_masters
 from pydantic import BaseModel
 from app.constants import (
     REVENUE_INVOICE_TYPES,
@@ -1175,3 +1177,128 @@ def sync_gone():
         status_code=status.HTTP_410_GONE,
         detail="The automatic Tally sync endpoint has been removed. Use GET /tally/export to download a real Tally-importable XML, then POST /tally/mark-synced after importing it in Tally Prime.",
     )
+
+
+# ─── Import masters FROM Tally ────────────────────────────────────────────────
+# The rest of this module sends SiteFlow entries OUT to Tally. This brings the
+# other direction: a company's existing Tally ledger master (suppliers,
+# clients, banks) into SiteFlow, once, so new users start with their real
+# parties and opening balances instead of a blank slate.
+
+def _norm(s: str) -> str:
+    return " ".join((s or "").split()).strip().lower()
+
+
+@router.post("/import-masters")
+async def import_tally_masters(
+    company_id: uuid.UUID = Form(...),
+    dry_run: bool = Form(True),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Create suppliers, clients and bank accounts from a Tally ledger export.
+
+    Upload the ledger-master XML exported from TallyPrime. With dry_run=true
+    (the default) nothing is written: the response previews exactly what would
+    be created and what already exists, so it doubles as a before-snapshot.
+    Re-running is safe: a party or bank whose name already exists is skipped,
+    never duplicated.
+    """
+    get_company_membership(db, current_user, company_id)
+    require_permission(db, current_user, company_id, "library:edit")
+    require_permission(db, current_user, company_id, "finance:edit")
+
+    raw = await file.read()
+    if len(raw) > 64 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="That file is too large. Export just the ledger masters from Tally and try again.")
+    try:
+        text = raw.decode("utf-8", errors="replace") if b"\x00" not in raw[:4] else raw.decode("utf-16", errors="replace")
+    except Exception:
+        text = raw.decode("utf-8", errors="replace")
+    parsed = parse_masters(text)
+    if not parsed.parties and not parsed.banks:
+        raise HTTPException(status_code=422, detail="No ledgers found in that file. In Tally, export the Ledgers (masters) as XML, then upload that file.")
+
+    existing_parties = {
+        _norm(n) for (n,) in db.query(LibraryParty.name).filter(LibraryParty.company_id == company_id).all()
+    }
+    existing_banks = {
+        _norm(f"{h}|{a}") for (h, a) in db.query(BankAccount.account_holder_name, BankAccount.account_number).filter(BankAccount.company_id == company_id).all()
+    }
+    existing_bank_names = {
+        _norm(h) for (h,) in db.query(BankAccount.account_holder_name).filter(BankAccount.company_id == company_id).all()
+    }
+
+    from app.routers.library import next_party_id_custom
+
+    created_parties = skipped_parties = 0
+    created_banks = skipped_banks = 0
+    party_samples: list[str] = []
+
+    for p in parsed.parties:
+        if _norm(p.name) in existing_parties:
+            skipped_parties += 1
+            continue
+        created_parties += 1
+        if len(party_samples) < 10:
+            party_samples.append(f"{p.name} ({p.party_type}, {p.opening_balance:,.0f} {p.balance_type})")
+        if dry_run:
+            continue
+        party = LibraryParty(
+            company_id=company_id,
+            party_id_custom=next_party_id_custom(db, company_id),
+            name=p.name,
+            party_type=p.party_type,
+            tax_no=p.gstin,
+            pan_number=p.pan,
+            address=p.address,
+            email=p.email,
+            phone=p.phone,
+            opening_balance=p.opening_balance,
+            opening_balance_type=p.balance_type,
+            creator_name="Tally import",
+        )
+        db.add(party)
+        existing_parties.add(_norm(p.name))
+        db.flush()
+
+    for b in parsed.banks:
+        key = _norm(f"{b.name}|{b.account_number or ''}")
+        if key in existing_banks or _norm(b.name) in existing_bank_names:
+            skipped_banks += 1
+            continue
+        created_banks += 1
+        if dry_run:
+            continue
+        acc = BankAccount(
+            company_id=company_id,
+            account_holder_name=b.name,
+            bank_name=b.name,
+            account_number=b.account_number or "N/A",
+            ifsc_code=b.ifsc or "N/A",
+            balance=b.balance,
+            opening_balance=b.balance,
+        )
+        db.add(acc)
+        existing_bank_names.add(_norm(b.name))
+
+    if not dry_run:
+        db.commit()
+
+    return {
+        "dry_run": dry_run,
+        "suppliers_in_file": len(parsed.suppliers),
+        "clients_in_file": len(parsed.clients),
+        "banks_in_file": len(parsed.banks),
+        "cash_in_file": len(parsed.cash),
+        "parties_created": created_parties,
+        "parties_skipped_existing": skipped_parties,
+        "banks_created": created_banks,
+        "banks_skipped_existing": skipped_banks,
+        "total_payable_to_suppliers": round(sum(s.opening_balance for s in parsed.suppliers), 2),
+        "total_receivable_from_clients": round(sum(c.opening_balance for c in parsed.clients), 2),
+        "cash_ledgers_not_imported": [c.name for c in parsed.cash],
+        "sample_new_parties": party_samples,
+        "note": "Preview only, nothing was saved. Re-send with dry_run=false to import." if dry_run else "Imported. Re-running skips anything already present.",
+    }
