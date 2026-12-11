@@ -1230,7 +1230,18 @@ async def import_tally_masters(
         _norm(h) for (h,) in db.query(BankAccount.account_holder_name).filter(BankAccount.company_id == company_id).all()
     }
 
-    from app.routers.library import next_party_id_custom
+    # Party IDs are generated in memory. The shared next_party_id_custom runs
+    # two COUNT/SELECT queries per party; across hundreds of Tally ledgers that
+    # is thousands of round trips that tie up the one worker for minutes. Here
+    # the highest existing PID-<n> is read once and the counter walks up from
+    # there, so the whole import is a single pass and one commit.
+    import re as _re
+    _max_pid = 0
+    for (cid,) in db.query(LibraryParty.party_id_custom).filter(LibraryParty.company_id == company_id).all():
+        m = _re.match(r"PID-(\d+)$", cid or "")
+        if m:
+            _max_pid = max(_max_pid, int(m.group(1)))
+    next_pid = _max_pid + 1
 
     created_parties = skipped_parties = 0
     created_banks = skipped_banks = 0
@@ -1247,7 +1258,7 @@ async def import_tally_masters(
             continue
         party = LibraryParty(
             company_id=company_id,
-            party_id_custom=next_party_id_custom(db, company_id),
+            party_id_custom=f"PID-{next_pid}",
             name=p.name,
             party_type=p.party_type,
             tax_no=p.gstin,
@@ -1261,7 +1272,7 @@ async def import_tally_masters(
         )
         db.add(party)
         existing_parties.add(_norm(p.name))
-        db.flush()
+        next_pid += 1
 
     for b in parsed.banks:
         key = _norm(f"{b.name}|{b.account_number or ''}")
