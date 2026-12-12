@@ -1870,6 +1870,16 @@ def get_po_pdf(po_id: UUID, db: Session = Depends(get_db), current_user=Depends(
         f"PO Date: {po.po_date.strftime('%d %b %Y') if po.po_date else ''}",
         f"Status: {(po.status or '').replace('_', ' ').title()}",
     ]
+    if po.expected_delivery_date:
+        party_lines.append(f"Delivery By: {po.expected_delivery_date.strftime('%d %b %Y')}")
+    # Reference the source material indent (requisition) this PO was raised
+    # against, so the supplier document traces back to the site request.
+    if po.indent_id:
+        indent = db.query(MaterialIndent).filter(MaterialIndent.id == po.indent_id).first()
+        if indent:
+            party_lines.append(f"Against Indent: {indent.indent_number}")
+            if indent.notes:
+                party_lines.append(f"For: {' '.join(str(indent.notes).split())}")
 
     items = db.query(PurchaseOrderItem).filter(PurchaseOrderItem.po_id == po.id).all()
     received_by_po_item = {}
