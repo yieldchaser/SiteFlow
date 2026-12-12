@@ -690,9 +690,13 @@ def list_project_members(project_id: uuid.UUID, search: Optional[str] = None, db
             role = db.query(models.CompanyRole).filter(models.CompanyRole.id == m.role_id).first()
             role_name = role.role_name if role else None
         name = user.name if user else None
-        if not name and m.library_party_id:
+        party_type = None
+        if m.library_party_id:
             party = db.query(models.LibraryParty).filter(models.LibraryParty.id == m.library_party_id).first()
-            name = party.name if party else None
+            if party:
+                party_type = party.party_type
+                if not name:
+                    name = party.name
         if search and search.lower() not in (name or "").lower() and search.lower() not in (role_name or "").lower():
             continue
         result.append({
@@ -701,6 +705,10 @@ def list_project_members(project_id: uuid.UUID, search: Optional[str] = None, db
             "name": name,
             "mobile": user.mobile if user else None,
             "role": role_name,
+            # Library party classification (Supplier / Client / Subcontractor /
+            # Bank / Cash), null for staff members. Lets the Transaction screen
+            # offer only the right parties per bill type.
+            "party_type": party_type,
             "priority_type": m.priority_type,
         })
     return result

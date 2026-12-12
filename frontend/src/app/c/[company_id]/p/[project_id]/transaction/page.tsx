@@ -125,7 +125,7 @@ type PRequest = {
   request_type: string;
   created_at: string;
 };
-type Member = { company_team_id: string; user_id: string | null; name: string; role: string | null };
+type Member = { company_team_id: string; user_id: string | null; name: string; role: string | null; party_type?: string | null };
 type CostCode = { id: string; code: string; name: string };
 type FinanceTxnRow = {
   id: string;
@@ -587,6 +587,16 @@ function NewTransactionModal({
   const isSalesInvoice = cfg.key === "sales_invoice";
   // A bill we raise on the client (as against one a supplier raises on us).
   const isClientBill = cfg.key === "sales_invoice" || cfg.key === "material_sales";
+  // Offer only the parties that fit this transaction: a client bill or credit
+  // note is billed to a Client; a supplier bill or debit note is from a
+  // Supplier/Subcontractor. Staff rows (no party_type) and all parties stay
+  // available as a fallback when nothing matches, so no valid party is hidden.
+  const wantPartyTypes: string[] | null =
+    isClientBill || cfg.endpoint === "credit"
+      ? ["Client"]
+      : cfg.endpoint === "debit" || (cfg.endpoint === "bill" && !isClientBill)
+        ? ["Supplier", "Subcontractor"]
+        : null;
   // R2-211: settlement types are cash movements, not taxable supplies — the
   // GST field is hidden and gst_pct forced to 0 for them.
   const isSettlement = cfg.endpoint === "bill" && SETTLEMENT_TYPES.includes(cfg.key);
@@ -621,6 +631,16 @@ function NewTransactionModal({
   const customFields = useCustomFields(companyId, "invoice");
 
   const [partyId, setPartyId] = useState("");
+  // Parties offered in the Bill-To / party picker, narrowed to the types that
+  // fit this transaction (see wantPartyTypes), with the selected party kept
+  // and a fallback to all members so none is ever hidden.
+  const partyOptions = (() => {
+    if (!wantPartyTypes) return members;
+    const filtered = members.filter((m) => m.party_type && wantPartyTypes.includes(m.party_type));
+    const sel = members.find((m) => m.company_team_id === partyId);
+    if (sel && !filtered.some((m) => m.company_team_id === sel.company_team_id)) filtered.push(sel);
+    return filtered.length ? filtered : members;
+  })();
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [date, setDate] = useState(todayLocalISO());
   const [dueDate, setDueDate] = useState("");
@@ -894,8 +914,8 @@ function NewTransactionModal({
           <Lbl>{cfg.endpoint === "payment" ? (cfg.direction === "in" ? "Received From" : "Paid To") : cfg.endpoint === "debit" ? "Supplier or subcontractor" : cfg.endpoint === "credit" ? "Client" : cfg.direction === "out" ? "Party (Bill From)" : "Party (Bill To)"}</Lbl>
           <select value={partyId} onChange={(e) => setPartyId(e.target.value)} className="w-full rounded-md border border-border-custom bg-background px-3 py-2 text-sm text-foreground">
             <option value="">Select party</option>
-            {members.map((m) => (
-              <option key={m.company_team_id} value={m.company_team_id}>{m.name}{m.role ? ` (${m.role})` : ""}</option>
+            {partyOptions.map((m) => (
+              <option key={m.company_team_id} value={m.company_team_id}>{m.name}{m.party_type ? ` — ${m.party_type}` : m.role ? ` (${m.role})` : ""}</option>
             ))}
           </select>
           {cfg.endpoint === "payment" && partyId && (() => {
