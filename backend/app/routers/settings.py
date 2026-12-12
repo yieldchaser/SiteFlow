@@ -3,7 +3,7 @@ import uuid
 from typing import List, Optional, Literal
 from datetime import datetime
 from decimal import Decimal
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Response
+from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Response, Form
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field, field_validator, model_validator
 from app.professional_tax import PT_STATES
@@ -1095,6 +1095,8 @@ async def upload_company_file(
     company_id: uuid.UUID,
     asset_type: str,
     file: UploadFile = File(...),
+    label: Optional[str] = Form(None),
+    is_default: bool = Form(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     _: None = Depends(verify_company_access),
@@ -1125,8 +1127,16 @@ async def upload_company_file(
     storage_path = None
     data = None
 
+    # Signatures are multi-slot: a company keeps several named signatures and
+    # marks one default. Every other asset (logo/stamp/watermark) is single-slot
+    # and replaces the old one. Give signatures a unique storage key so uploads
+    # don't overwrite each other.
+    is_signature = asset_type == "signature"
+    new_id = uuid.uuid4()
+    storage_key = f"{company_id}/signature/{new_id}" if is_signature else f"{company_id}/{asset_type}"
+
     if supabase_storage.is_storage_configured():
-        storage_path = f"{company_id}/{asset_type}"
+        storage_path = storage_key
         supabase_storage.upload_bytes(
             supabase_storage.BUCKET_COMPANY_FILES, storage_path, contents, content_type
         )
@@ -1134,22 +1144,130 @@ async def upload_company_file(
         # Local-dev fallback: keep the bytes in the DB column.
         data = contents
 
-    db.query(CompanyFile).filter(
-        CompanyFile.company_id == company_id, CompanyFile.asset_type == asset_type
-    ).delete()
+    if not is_signature:
+        db.query(CompanyFile).filter(
+            CompanyFile.company_id == company_id, CompanyFile.asset_type == asset_type
+        ).delete()
+
+    make_default = is_default
+    if is_signature and not make_default:
+        # First signature for the company becomes the default automatically.
+        existing_sigs = db.query(CompanyFile).filter(
+            CompanyFile.company_id == company_id, CompanyFile.asset_type == "signature"
+        ).count()
+        if existing_sigs == 0:
+            make_default = True
+    if is_signature and make_default:
+        db.query(CompanyFile).filter(
+            CompanyFile.company_id == company_id, CompanyFile.asset_type == "signature"
+        ).update({CompanyFile.is_default: False})
 
     cf = CompanyFile(
+        id=new_id,
         company_id=company_id,
         asset_type=asset_type,
         filename=filename,
         content_type=content_type,
         storage_path=storage_path,
         data=data,
+        label=(label.strip() if (is_signature and label and label.strip()) else None),
+        is_default=bool(is_signature and make_default),
     )
     db.add(cf)
     db.commit()
     db.refresh(cf)
-    return {"id": str(cf.id), "asset_type": asset_type}
+    return {"id": str(cf.id), "asset_type": asset_type, "is_default": cf.is_default, "label": cf.label}
+
+
+@router.get("/company-signatures/{company_id}")
+def list_company_signatures(company_id: uuid.UUID, db: Session = Depends(get_db), _: None = Depends(verify_company_access)):
+    """All signatures for a company, newest first, with the default flagged."""
+    rows = (
+        db.query(CompanyFile)
+        .filter(CompanyFile.company_id == company_id, CompanyFile.asset_type == "signature")
+        .order_by(CompanyFile.is_default.desc(), CompanyFile.created_at.desc())
+        .all()
+    )
+    return [
+        {
+            "id": str(r.id),
+            "label": r.label,
+            "filename": r.filename,
+            "is_default": bool(r.is_default),
+            "url": f"/apis/v3/settings/company-signature/{company_id}/{r.id}",
+        }
+        for r in rows
+    ]
+
+
+@router.get("/company-signature/{company_id}/{file_id}")
+def get_company_signature(company_id: uuid.UUID, file_id: uuid.UUID, db: Session = Depends(get_db), _: None = Depends(verify_company_access)):
+    cf = (
+        db.query(CompanyFile)
+        .filter(CompanyFile.id == file_id, CompanyFile.company_id == company_id, CompanyFile.asset_type == "signature")
+        .first()
+    )
+    if not cf:
+        raise HTTPException(status_code=404, detail="Not found")
+    if cf.storage_path and supabase_storage.is_storage_configured():
+        try:
+            from fastapi.responses import RedirectResponse
+            signed_url = supabase_storage.create_signed_url(supabase_storage.BUCKET_COMPANY_FILES, cf.storage_path)
+            return RedirectResponse(url=signed_url, status_code=307)
+        except Exception:
+            pass
+    if cf.data:
+        media_type = cf.content_type or "application/octet-stream"
+        return Response(content=cf.data, media_type=media_type, headers={"Cache-Control": "no-store"})
+    raise HTTPException(status_code=404, detail="Not found")
+
+
+@router.put("/company-signatures/{company_id}/{file_id}/default", status_code=status.HTTP_204_NO_CONTENT)
+def set_default_signature(company_id: uuid.UUID, file_id: uuid.UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user), _: None = Depends(verify_company_access)):
+    require_permission(db, current_user, company_id, "settings:manage")
+    cf = (
+        db.query(CompanyFile)
+        .filter(CompanyFile.id == file_id, CompanyFile.company_id == company_id, CompanyFile.asset_type == "signature")
+        .first()
+    )
+    if not cf:
+        raise HTTPException(status_code=404, detail="Signature not found")
+    db.query(CompanyFile).filter(
+        CompanyFile.company_id == company_id, CompanyFile.asset_type == "signature"
+    ).update({CompanyFile.is_default: False})
+    cf.is_default = True
+    db.commit()
+
+
+@router.delete("/company-signatures/{company_id}/{file_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_company_signature(company_id: uuid.UUID, file_id: uuid.UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user), _: None = Depends(verify_company_access)):
+    require_permission(db, current_user, company_id, "settings:manage")
+    cf = (
+        db.query(CompanyFile)
+        .filter(CompanyFile.id == file_id, CompanyFile.company_id == company_id, CompanyFile.asset_type == "signature")
+        .first()
+    )
+    if not cf:
+        raise HTTPException(status_code=404, detail="Signature not found")
+    was_default = bool(cf.is_default)
+    if cf.storage_path and supabase_storage.is_storage_configured():
+        try:
+            supabase_storage.delete_file(supabase_storage.BUCKET_COMPANY_FILES, cf.storage_path)
+        except Exception:
+            pass
+    db.delete(cf)
+    db.flush()
+    # If the default was removed, promote the newest remaining signature.
+    if was_default:
+        nxt = (
+            db.query(CompanyFile)
+            .filter(CompanyFile.company_id == company_id, CompanyFile.asset_type == "signature")
+            .order_by(CompanyFile.created_at.desc())
+            .first()
+        )
+        if nxt:
+            nxt.is_default = True
+    db.commit()
 
 
 @router.get("/company-file/{company_id}/{asset_type}")

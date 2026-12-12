@@ -34,7 +34,16 @@ def load_branding_assets(db, company_id):
         )
         .all()
     )
-    for cf in rows:
+    # A company may hold several signatures; the one flagged is_default prints.
+    # Fall back to the oldest signature when none is flagged (legacy single row).
+    sig_rows = [r for r in rows if r.asset_type == "signature"]
+    chosen_sig = None
+    if sig_rows:
+        chosen_sig = next((r for r in sig_rows if getattr(r, "is_default", False)), None)
+        if chosen_sig is None:
+            chosen_sig = sorted(sig_rows, key=lambda r: r.created_at or 0)[0]
+
+    def _bytes(cf):
         data = cf.data
         if not data and cf.storage_path and supabase_storage.is_storage_configured():
             try:
@@ -43,11 +52,28 @@ def load_branding_assets(db, company_id):
                 )
             except Exception:
                 data = None
+        return data
+
+    for cf in rows:
+        if cf.asset_type == "signature":
+            continue  # handled below so only the default one is embedded
+        data = _bytes(cf)
         if data:
             assets[cf.asset_type] = {
                 "data": data,
                 "content_type": cf.content_type or "application/octet-stream",
             }
+    if chosen_sig is not None:
+        data = _bytes(chosen_sig)
+        if data:
+            assets["signature"] = {
+                "data": data,
+                "content_type": chosen_sig.content_type or "application/octet-stream",
+            }
+        # The signatory name/designation prints in the name block even when the
+        # image failed to load.
+        if getattr(chosen_sig, "label", None):
+            assets["signature_label"] = chosen_sig.label
     return assets
 
 

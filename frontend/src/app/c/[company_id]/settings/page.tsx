@@ -864,6 +864,41 @@ export default function CompanySettingsPage() {
     } finally { setUploading(null); }
   };
 
+  // ─── Signatures (multi-slot: several named, one default prints on PDFs) ──────
+  type SigItem = { id: string; label: string | null; filename: string; is_default: boolean; url: string };
+  const [signatures, setSignatures] = useState<SigItem[]>([]);
+  const [sigLabel, setSigLabel] = useState("");
+  const [sigBusy, setSigBusy] = useState(false);
+  const loadSignatures = useCallback(() => {
+    if (!company_id) return;
+    fetch(`${apiHost}/apis/v3/settings/company-signatures/${company_id}`, { headers: authHeaders() })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((d) => { if (Array.isArray(d)) setSignatures(d); })
+      .catch(() => {});
+  }, [company_id, apiHost]);
+  useEffect(() => { loadSignatures(); }, [loadSignatures]);
+  const uploadSignature = async (file: File) => {
+    setSigBusy(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      if (sigLabel.trim()) fd.append("label", sigLabel.trim());
+      if (signatures.length === 0) fd.append("is_default", "true");
+      const res = await fetch(`${apiHost}/apis/v3/settings/company-file/${company_id}?asset_type=signature`, { method: "POST", headers: authHeaders(), body: fd });
+      if (res.ok) { setSigLabel(""); loadSignatures(); }
+      else { setError((await readErrorDetail(res)) || "Upload failed"); }
+    } finally { setSigBusy(false); }
+  };
+  const setDefaultSignature = async (id: string) => {
+    const res = await fetch(`${apiHost}/apis/v3/settings/company-signatures/${company_id}/${id}/default`, { method: "PUT", headers: authHeaders() });
+    if (res.ok) setSignatures((s) => s.map((x) => ({ ...x, is_default: x.id === id }))); else setError((await readErrorDetail(res)) || "Action failed");
+  };
+  const deleteSignature = async (id: string) => {
+    if (!window.confirm("Delete this signature?")) return;
+    const res = await fetch(`${apiHost}/apis/v3/settings/company-signatures/${company_id}/${id}`, { method: "DELETE", headers: authHeaders() });
+    if (res.ok || res.status === 204) loadSignatures(); else setError((await readErrorDetail(res)) || "Action failed");
+  };
+
   // ─── Branches ───────────────────────────────────────────────────────────────
   const [showAddBranch, setShowAddBranch] = useState(false);
   const [nb, setNb] = useState({ branch_name: "", gstin: "", geo_location: "", address_line1: "", city: "", state: "", zip: "", country: "India" });
@@ -1395,7 +1430,7 @@ export default function CompanySettingsPage() {
                     <div>
                       <h3 className="text-[10px] uppercase tracking-wider text-muted font-bold mb-3">Branding Assets</h3>
                       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
-                        {ASSET_LABELS.map(({ type, label }) => {
+                        {ASSET_LABELS.filter(({ type }) => type !== "signature").map(({ type, label }) => {
                           const url = settings[`${type}_url` as keyof CompanySettings] as string | null | undefined;
                           return (
                             <div key={type} className="border border-dashed border-border-custom rounded-lg p-3 flex flex-col items-center gap-2">
@@ -1418,6 +1453,41 @@ export default function CompanySettingsPage() {
                             </div>
                           );
                         })}
+                      </div>
+                    </div>
+
+                    {/* Signatures: several named, one default stamped on PDFs */}
+                    <div>
+                      <h3 className="text-[10px] uppercase tracking-wider text-muted font-bold mb-1">Authorised Signatures</h3>
+                      <p className="text-[11px] text-muted mb-3">Add one or more signatures. The one marked <span className="font-bold">Default</span> is stamped on every PDF (PO, invoice, BOQ) above the name and &quot;Authorised Signatory&quot; line.</p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+                        {signatures.map((s) => (
+                          <div key={s.id} className={`border rounded-lg p-3 flex flex-col items-center gap-2 ${s.is_default ? "border-primary bg-primary/5" : "border-border-custom"}`}>
+                            <div className="h-20 w-full flex items-center justify-center rounded-md bg-elevated overflow-hidden">
+                              <AuthImage src={`${apiHost}/apis/v3${s.url}?v=${s.id}`} alt={s.label || s.filename} className="max-h-20 max-w-full object-contain" fallback={<span className="text-[10px] text-muted">Signature</span>} />
+                            </div>
+                            <div className="text-[11px] text-foreground font-bold text-center truncate w-full" title={s.label || s.filename}>{s.label || s.filename}</div>
+                            <div className="flex items-center gap-2">
+                              {s.is_default ? (
+                                <span className="text-[10px] bg-primary text-white px-2 py-0.5 rounded-md font-bold">Default</span>
+                              ) : (
+                                <button onClick={() => setDefaultSignature(s.id)} className="text-[10px] bg-primary/10 text-primary border border-primary/20 px-2 py-0.5 rounded-md hover:bg-primary/20">Set default</button>
+                              )}
+                              <button onClick={() => deleteSignature(s.id)} className="text-[10px] text-danger hover:underline">Delete</button>
+                            </div>
+                          </div>
+                        ))}
+                        {/* Add-new card */}
+                        <div className="border border-dashed border-border-custom rounded-lg p-3 flex flex-col items-center justify-center gap-2">
+                          <input type="text" placeholder="Signatory name / designation" value={sigLabel} onChange={(e) => setSigLabel(e.target.value)}
+                            className="w-full bg-elevated border border-border-custom focus:border-primary rounded-md px-2 py-1.5 text-[11px] text-foreground outline-none" />
+                          <input type="file" accept="image/png,image/jpeg" id="up-signature" className="hidden"
+                            onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadSignature(f); e.target.value = ""; }} />
+                          <label htmlFor="up-signature" className="text-[10px] bg-primary/10 text-primary border border-primary/20 px-3 py-1 rounded-md cursor-pointer hover:bg-primary/20 w-full text-center">
+                            {sigBusy ? "Uploading…" : "+ Add signature"}
+                          </label>
+                          <p className="text-[9px] text-muted text-center">PNG or JPEG. Name is optional.</p>
+                        </div>
                       </div>
                     </div>
 

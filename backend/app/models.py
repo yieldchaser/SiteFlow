@@ -140,6 +140,12 @@ class CompanyFile(Base):
     content_type = Column(String(100), nullable=True)
     storage_path = Column(String(512), nullable=True)  # object key in Supabase Storage
     data = Column(LargeBinary, nullable=True)  # legacy/fallback BLOB (nullable during migration)
+    # Signatures only: a company may hold several named signatures and mark one
+    # as the default that prints on PDFs. `label` is the signatory name/
+    # designation shown in the name block; `is_default` flags the one to use.
+    # Logo/stamp/watermark stay single-slot and ignore these.
+    label = Column(String(255), nullable=True)
+    is_default = Column(Boolean, default=False, nullable=False, server_default="false")
     created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
 
 
