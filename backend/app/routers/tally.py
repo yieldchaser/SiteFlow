@@ -1193,6 +1193,7 @@ def _norm(s: str) -> str:
 async def import_tally_masters(
     company_id: uuid.UUID = Form(...),
     dry_run: bool = Form(True),
+    upsert: bool = Form(False),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -1202,8 +1203,20 @@ async def import_tally_masters(
     Upload the ledger-master XML exported from TallyPrime. With dry_run=true
     (the default) nothing is written: the response previews exactly what would
     be created and what already exists, so it doubles as a before-snapshot.
-    Re-running is safe: a party or bank whose name already exists is skipped,
-    never duplicated.
+
+    Two write modes:
+      - skip (default, upsert=false): a party or bank whose name already
+        exists is left untouched. Safe for a plain re-run, but when the same
+        party sits in several Tally companies only the first company's balance
+        lands.
+      - upsert (upsert=true): parties and banks are aggregated by name across
+        the whole file (netting pay vs receive for parties, summing bank
+        balances) and the opening balance is SET to that total, creating what
+        is missing and correcting what exists. Feed one file holding every
+        company's ledgers so a shared party gets its combined balance. Setting
+        an absolute total keeps it idempotent: re-running the same file is a
+        no-op, never a double count. Empty GSTIN/PAN/address/contact on an
+        existing row are filled in, non-empty values are kept.
     """
     get_company_membership(db, current_user, company_id)
     require_permission(db, current_user, company_id, "library:edit")
@@ -1220,15 +1233,17 @@ async def import_tally_masters(
     if not parsed.parties and not parsed.banks:
         raise HTTPException(status_code=422, detail="No ledgers found in that file. In Tally, export the Ledgers (masters) as XML, then upload that file.")
 
-    existing_parties = {
-        _norm(n) for (n,) in db.query(LibraryParty.name).filter(LibraryParty.company_id == company_id).all()
-    }
+    existing_party_objs: dict = {}
+    for lp in db.query(LibraryParty).filter(LibraryParty.company_id == company_id).all():
+        existing_party_objs.setdefault(_norm(lp.name), lp)
+    existing_parties = set(existing_party_objs.keys())
+    existing_bank_objs: dict = {}
+    for ba in db.query(BankAccount).filter(BankAccount.company_id == company_id).all():
+        existing_bank_objs.setdefault(_norm(ba.account_holder_name), ba)
     existing_banks = {
         _norm(f"{h}|{a}") for (h, a) in db.query(BankAccount.account_holder_name, BankAccount.account_number).filter(BankAccount.company_id == company_id).all()
     }
-    existing_bank_names = {
-        _norm(h) for (h,) in db.query(BankAccount.account_holder_name).filter(BankAccount.company_id == company_id).all()
-    }
+    existing_bank_names = set(existing_bank_objs.keys())
 
     # Party IDs are generated in memory. The shared next_party_id_custom runs
     # two COUNT/SELECT queries per party; across hundreds of Tally ledgers that
@@ -1243,56 +1258,153 @@ async def import_tally_masters(
             _max_pid = max(_max_pid, int(m.group(1)))
     next_pid = _max_pid + 1
 
-    created_parties = skipped_parties = 0
-    created_banks = skipped_banks = 0
+    created_parties = skipped_parties = updated_parties = 0
+    created_banks = skipped_banks = updated_banks = 0
     party_samples: list[str] = []
 
-    for p in parsed.parties:
-        if _norm(p.name) in existing_parties:
-            skipped_parties += 1
-            continue
-        created_parties += 1
-        if len(party_samples) < 10:
-            party_samples.append(f"{p.name} ({p.party_type}, {p.opening_balance:,.0f} {p.balance_type})")
-        if dry_run:
-            continue
-        party = LibraryParty(
-            company_id=company_id,
-            party_id_custom=f"PID-{next_pid}",
-            name=p.name,
-            party_type=p.party_type,
-            tax_no=p.gstin,
-            pan_number=p.pan,
-            address=p.address,
-            email=p.email,
-            phone=p.phone,
-            opening_balance=p.opening_balance,
-            opening_balance_type=p.balance_type,
-            creator_name="Tally import",
-        )
-        db.add(party)
-        existing_parties.add(_norm(p.name))
-        next_pid += 1
+    if upsert:
+        # Aggregate by name across the whole file: a party in several Tally
+        # companies becomes one row with the netted balance (pay = -, receive
+        # = +). Enrichment fields take the first non-empty value seen.
+        agg: dict = {}
+        for p in parsed.parties:
+            k = _norm(p.name)
+            signed = p.opening_balance if p.balance_type == "receive" else -p.opening_balance
+            a = agg.get(k)
+            if a is None:
+                a = {"name": p.name, "party_type": p.party_type, "gstin": p.gstin,
+                     "pan": p.pan, "address": p.address, "email": p.email,
+                     "phone": p.phone, "signed": 0.0}
+                agg[k] = a
+            a["signed"] += signed
+            a["gstin"] = a["gstin"] or p.gstin
+            a["pan"] = a["pan"] or p.pan
+            a["address"] = a["address"] or p.address
+            a["email"] = a["email"] or p.email
+            a["phone"] = a["phone"] or p.phone
+            # Keep a payable (supplier) label if any company treats them as one.
+            if a["party_type"] != "Supplier" and p.party_type == "Supplier":
+                a["party_type"] = "Supplier"
+        bank_agg: dict = {}
+        for b in parsed.banks:
+            k = _norm(b.name)
+            ba = bank_agg.get(k)
+            if ba is None:
+                ba = {"name": b.name, "account_number": b.account_number,
+                      "ifsc": b.ifsc, "balance": 0.0}
+                bank_agg[k] = ba
+            ba["balance"] += b.balance
+            ba["account_number"] = ba["account_number"] or b.account_number
+            ba["ifsc"] = ba["ifsc"] or b.ifsc
 
-    for b in parsed.banks:
-        key = _norm(f"{b.name}|{b.account_number or ''}")
-        if key in existing_banks or _norm(b.name) in existing_bank_names:
-            skipped_banks += 1
-            continue
-        created_banks += 1
-        if dry_run:
-            continue
-        acc = BankAccount(
-            company_id=company_id,
-            account_holder_name=b.name,
-            bank_name=b.name,
-            account_number=b.account_number or "N/A",
-            ifsc_code=b.ifsc or "N/A",
-            balance=b.balance,
-            opening_balance=b.balance,
-        )
-        db.add(acc)
-        existing_bank_names.add(_norm(b.name))
+        for k, a in agg.items():
+            bal = round(abs(a["signed"]), 2)
+            btype = "pay" if a["signed"] < 0 else "receive"
+            lp = existing_party_objs.get(k)
+            if lp is not None:
+                updated_parties += 1
+                if len(party_samples) < 10:
+                    party_samples.append(f"{a['name']} (update -> {bal:,.0f} {btype})")
+                if not dry_run:
+                    lp.opening_balance = bal
+                    lp.opening_balance_type = btype
+                    lp.tax_no = lp.tax_no or a["gstin"]
+                    lp.pan_number = lp.pan_number or a["pan"]
+                    lp.address = lp.address or a["address"]
+                    lp.email = lp.email or a["email"]
+                    lp.phone = lp.phone or a["phone"]
+            else:
+                created_parties += 1
+                if len(party_samples) < 10:
+                    party_samples.append(f"{a['name']} (new {a['party_type']}, {bal:,.0f} {btype})")
+                if not dry_run:
+                    db.add(LibraryParty(
+                        company_id=company_id,
+                        party_id_custom=f"PID-{next_pid}",
+                        name=a["name"],
+                        party_type=a["party_type"],
+                        tax_no=a["gstin"],
+                        pan_number=a["pan"],
+                        address=a["address"],
+                        email=a["email"],
+                        phone=a["phone"],
+                        opening_balance=bal,
+                        opening_balance_type=btype,
+                        creator_name="Tally import",
+                    ))
+                    existing_party_objs[k] = True  # mark present for this run
+                    next_pid += 1
+
+        for k, ba in bank_agg.items():
+            bal = round(ba["balance"], 2)
+            acc = existing_bank_objs.get(k)
+            if acc is not None:
+                updated_banks += 1
+                if not dry_run:
+                    acc.balance = bal
+                    acc.opening_balance = bal
+                    acc.account_number = (acc.account_number if acc.account_number not in (None, "", "N/A") else (ba["account_number"] or "N/A"))
+                    acc.ifsc_code = (acc.ifsc_code if acc.ifsc_code not in (None, "", "N/A") else (ba["ifsc"] or "N/A"))
+            else:
+                created_banks += 1
+                if not dry_run:
+                    db.add(BankAccount(
+                        company_id=company_id,
+                        account_holder_name=ba["name"],
+                        bank_name=ba["name"],
+                        account_number=ba["account_number"] or "N/A",
+                        ifsc_code=ba["ifsc"] or "N/A",
+                        balance=bal,
+                        opening_balance=bal,
+                    ))
+                    existing_bank_objs[k] = True
+    else:
+        for p in parsed.parties:
+            if _norm(p.name) in existing_parties:
+                skipped_parties += 1
+                continue
+            created_parties += 1
+            if len(party_samples) < 10:
+                party_samples.append(f"{p.name} ({p.party_type}, {p.opening_balance:,.0f} {p.balance_type})")
+            if dry_run:
+                continue
+            party = LibraryParty(
+                company_id=company_id,
+                party_id_custom=f"PID-{next_pid}",
+                name=p.name,
+                party_type=p.party_type,
+                tax_no=p.gstin,
+                pan_number=p.pan,
+                address=p.address,
+                email=p.email,
+                phone=p.phone,
+                opening_balance=p.opening_balance,
+                opening_balance_type=p.balance_type,
+                creator_name="Tally import",
+            )
+            db.add(party)
+            existing_parties.add(_norm(p.name))
+            next_pid += 1
+
+        for b in parsed.banks:
+            key = _norm(f"{b.name}|{b.account_number or ''}")
+            if key in existing_banks or _norm(b.name) in existing_bank_names:
+                skipped_banks += 1
+                continue
+            created_banks += 1
+            if dry_run:
+                continue
+            acc = BankAccount(
+                company_id=company_id,
+                account_holder_name=b.name,
+                bank_name=b.name,
+                account_number=b.account_number or "N/A",
+                ifsc_code=b.ifsc or "N/A",
+                balance=b.balance,
+                opening_balance=b.balance,
+            )
+            db.add(acc)
+            existing_bank_names.add(_norm(b.name))
 
     if not dry_run:
         db.commit()
@@ -1304,12 +1416,16 @@ async def import_tally_masters(
         "banks_in_file": len(parsed.banks),
         "cash_in_file": len(parsed.cash),
         "parties_created": created_parties,
+        "parties_updated": updated_parties,
         "parties_skipped_existing": skipped_parties,
         "banks_created": created_banks,
+        "banks_updated": updated_banks,
         "banks_skipped_existing": skipped_banks,
         "total_payable_to_suppliers": round(sum(s.opening_balance for s in parsed.suppliers), 2),
         "total_receivable_from_clients": round(sum(c.opening_balance for c in parsed.clients), 2),
         "cash_ledgers_not_imported": [c.name for c in parsed.cash],
         "sample_new_parties": party_samples,
-        "note": "Preview only, nothing was saved. Re-send with dry_run=false to import." if dry_run else "Imported. Re-running skips anything already present.",
+        "note": ("Preview only, nothing was saved. Re-send with dry_run=false to import." if dry_run
+                 else ("Imported. Upsert mode set each party/bank to its combined balance; re-running the same file changes nothing." if upsert
+                       else "Imported. Re-running skips anything already present.")),
     }
