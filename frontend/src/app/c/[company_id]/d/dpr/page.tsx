@@ -420,32 +420,52 @@ export default function DPRPage() {
       .catch(() => { if (!cancelled) setToolDays([]); });
     return () => { cancelled = true; };
   }, [companyId, projectId, viewAll, logs]);
-  // A site files one report per activity; its machines are shown once, on
-  // the first report of that site and day.
-  const machinesShownOn = new Map<string, string>();
-  for (const l of logs) {
-    const key = `${l.project_id || projectId}|${localDay(l.dpr_date)}`;
-    if (!machinesShownOn.has(key)) machinesShownOn.set(key, l.id);
-  }
-  const machinesFor = (log: DPRLog) => {
-    const key = `${log.project_id || projectId}|${localDay(log.dpr_date)}`;
-    if (machinesShownOn.get(key) !== log.id) return [];
-    return machineDays.filter((m) => `${m.project_id}|${m.log_date}` === key);
-  };
   const machineWord: Record<string, string> = { worked: "worked", idle: "idle", breakdown: "breakdown" };
-  const toolsFor = (log: DPRLog) => {
-    const key = `${log.project_id || projectId}|${localDay(log.dpr_date)}`;
-    if (machinesShownOn.get(key) !== log.id) return [];
+  const toolWord: Record<string, string> = { missing: "Tool missing", found: "Tool found", lost: "Tool written off" };
+
+  // Detailed day-by-day view: the range of days shown, and which days are open.
+  const [fromDate, setFromDate] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 29);
+    return localDay(d.toISOString());
+  });
+  const [toDate, setToDate] = useState(todayLocalISO());
+  const [openDays, setOpenDays] = useState<Set<string>>(new Set());
+  const toggleDay = (key: string) =>
+    setOpenDays((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      return next;
+    });
+  const logsInRange = logs.filter((l) => {
+    const d = localDay(l.dpr_date);
+    return (!fromDate || d >= fromDate) && (!toDate || d <= toDate);
+  });
+  // One card per site and day: a site files one report per activity.
+  const dayGroups = (() => {
+    const map = new Map<string, { key: string; day: string; projectId: string; logs: DPRLog[] }>();
+    for (const l of logsInRange) {
+      const pid = l.project_id || projectId || "";
+      const day = localDay(l.dpr_date);
+      const key = `${pid}|${day}`;
+      const g = map.get(key) || { key, day, projectId: pid, logs: [] };
+      g.logs.push(l);
+      map.set(key, g);
+    }
+    return [...map.values()].sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : 0));
+  })();
+  const machinesOn = (g: { day: string; projectId: string }) =>
+    machineDays.filter((m) => m.project_id === g.projectId && m.log_date === g.day);
+  const toolsOn = (g: { day: string; projectId: string }) => {
     // Newest first: a tool missing then written off the same day shows once,
     // as written off.
     const seen = new Set<string>();
     return toolDays.filter((t) => {
-      if (`${t.project_id}|${t.event_date}` !== key || seen.has(t.tool_id)) return false;
+      if (t.project_id !== g.projectId || t.event_date !== g.day || seen.has(t.tool_id)) return false;
       seen.add(t.tool_id);
       return true;
     });
   };
-  const toolWord: Record<string, string> = { missing: "Tool missing", found: "Tool found", lost: "Tool written off" };
 
   // Every report of the most recent day: a site files one per activity.
   const latestDayLogs = logs.length > 0 ? logs.filter((l) => l.dpr_date.slice(0, 10) === logs[0].dpr_date.slice(0, 10)) : [];
@@ -596,21 +616,47 @@ export default function DPRPage() {
             ))}
           </div>
 
-          {/* DPR Log Timeline Feed */}
+          {/* Detailed day-by-day report */}
           <div className="bg-card border border-border-custom rounded-lg p-6 space-y-4">
-            <h3 className="text-xs font-bold text-muted uppercase tracking-wider">Chronological DPR Activity Feed</h3>
-            <div className="space-y-4">
-              {!logsLoaded && projectId ? (
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <h3 className="text-xs font-bold text-muted uppercase tracking-wider">Day-by-day site report</h3>
+                <p className="text-[11px] text-muted mt-0.5">
+                  {viewAll ? `All ${sites.length} sites` : projectName ? `Daily report at ${projectName}` : "Pick a site"}
+                  {" "}· {dayGroups.length} day{dayGroups.length === 1 ? "" : "s"} with reports
+                </p>
+              </div>
+              <div className="flex flex-wrap items-end gap-2 text-[11px] text-muted">
+                <label className="flex flex-col gap-0.5">
+                  From
+                  <input type="date" value={fromDate} max={toDate || undefined} onChange={(e) => setFromDate(e.target.value)}
+                    className="bg-input border border-border-custom rounded-md px-2 py-1 text-xs text-foreground" />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  To
+                  <input type="date" value={toDate} min={fromDate || undefined} onChange={(e) => setToDate(e.target.value)}
+                    className="bg-input border border-border-custom rounded-md px-2 py-1 text-xs text-foreground" />
+                </label>
+                <button type="button" onClick={() => { setFromDate(""); setToDate(""); }}
+                  className="px-2.5 py-1.5 rounded-md border border-border-custom text-xs font-semibold hover:text-foreground cursor-pointer">
+                  All dates
+                </button>
+              </div>
+            </div>
+            <div className="space-y-3">
+              {!logsLoaded && (projectId || viewAll) ? (
                 <div className="space-y-3">
                   <Skeleton className="h-20 w-full" />
                   <Skeleton className="h-20 w-full" />
                   <Skeleton className="h-20 w-full" />
                 </div>
-              ) : logs.length === 0 ? (
+              ) : dayGroups.length === 0 ? (
                 <EmptyState
                   icon="task_alt"
-                  title="No daily progress logs reported"
-                  description="Submit daily progress reports with executed quantities, weather, and labor deployment."
+                  title={logs.length === 0 ? "No daily reports filed yet" : "No reports in these dates"}
+                  description={logs.length === 0
+                    ? "A Daily Progress Report is the site's record of one day: what work was done, how many people worked, which machines ran, what material was used and what the weather was. The site engineer files one for each activity at the end of the day. Choose Create DPR, pick the site and the day, then fill in the work done, workers and materials."
+                    : "Nothing was filed between these dates. Widen the dates above, or choose All dates to see every day."}
                   action={{
                     label: "Create DPR",
                     onClick: () => setIsCreateDPROpen(true),
@@ -618,93 +664,160 @@ export default function DPRPage() {
                   }}
                 />
               ) : (
-                logs.map((log) => (
-                  <div key={log.id} className="p-4 rounded-md border border-border-custom bg-input space-y-2 text-xs">
-                    <div className="flex justify-between items-center gap-2 text-[10px] text-muted">
-                      <span className="font-bold text-foreground">Reported By: {log.reported_by}</span>
-                      <span className="flex items-center gap-2">
-                        <span>Weather: <strong className="text-muted">{log.weather}</strong> · {formatDate(log.dpr_date)}</span>
-                        <button
-                          type="button"
-                          onClick={() => deleteDPR(log)}
-                          disabled={deletingId === log.id}
-                          title="Delete this report"
-                          className="p-1 rounded text-muted hover:text-danger disabled:opacity-40 cursor-pointer"
-                        >
-                          <Icon name="trash" className="w-3.5 h-3.5" />
-                        </button>
-                      </span>
+                dayGroups.map((g) => {
+                  const open = openDays.has(g.key);
+                  const workers = g.logs.reduce((s, l) => s + (Number(l.workers_deployed) || 0), 0);
+                  const machines = machinesOn(g);
+                  const tools = toolsOn(g);
+                  const weathers = [...new Set(g.logs.map((l) => l.weather).filter(Boolean))];
+                  const authors = [...new Set(g.logs.map((l) => l.reported_by).filter(Boolean))];
+                  const hasIssue = g.logs.some((l) => l.issues && l.issues.trim());
+                  // The same material used on several activities is added up.
+                  const matTotals = new Map<string, { name: string; unit: string; qty: number }>();
+                  for (const l of g.logs) {
+                    for (const m of l.materials_consumed || []) {
+                      const k = `${m.material_name}|${m.unit}`;
+                      const cur = matTotals.get(k) || { name: m.material_name, unit: m.unit, qty: 0 };
+                      cur.qty += Number(m.quantity) || 0;
+                      matTotals.set(k, cur);
+                    }
+                  }
+                  return (
+                    <div key={g.key} className="rounded-md border border-border-custom bg-input text-xs">
+                      <button type="button" onClick={() => toggleDay(g.key)} aria-expanded={open}
+                        className="w-full flex flex-wrap items-center justify-between gap-2 p-3 text-left cursor-pointer">
+                        <span className="flex flex-col">
+                          <span className="font-bold text-foreground text-sm">{formatDate(g.day)}</span>
+                          {viewAll && <span className="text-[10px] font-bold uppercase tracking-wider text-primary">{siteName(g.projectId)}</span>}
+                        </span>
+                        <span className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted">
+                          <span><strong className="text-foreground">{g.logs.length}</strong> activit{g.logs.length === 1 ? "y" : "ies"}</span>
+                          <span><strong className="text-foreground">{fmtQty(workers)}</strong> workers</span>
+                          <span><strong className="text-foreground">{machines.length}</strong> machine{machines.length === 1 ? "" : "s"}</span>
+                          <span>{weathers.join(", ") || "No weather noted"}</span>
+                          {hasIssue && <span className="text-warning font-bold">Issue flagged</span>}
+                          <Icon name="chevron_down" className={`w-4 h-4 transition-transform ${open ? "rotate-180" : ""}`} />
+                        </span>
+                      </button>
+                      {open && (
+                        <div className="border-t border-border-custom p-3 space-y-4">
+                          <div>
+                            <p className="text-[10px] font-bold uppercase tracking-wider text-muted mb-1.5">Work done</p>
+                            <div className="space-y-3">
+                              {g.logs.map((log) => (
+                                <div key={log.id} className="border-l-2 border-border-custom pl-3 space-y-1">
+                                  <div className="flex justify-between items-start gap-2">
+                                    <p className="text-foreground font-bold">
+                                      {log.task_name || (log.task_id && tasks.find((t) => t.id === log.task_id)?.name) || "General site work"}
+                                    </p>
+                                    <button
+                                      type="button"
+                                      onClick={() => deleteDPR(log)}
+                                      disabled={deletingId === log.id}
+                                      title="Delete this report"
+                                      className="p-1 rounded text-muted hover:text-danger disabled:opacity-40 cursor-pointer"
+                                    >
+                                      <Icon name="trash" className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                  <p className="text-foreground font-semibold">
+                                    Quantity done: {fmtQty(log.executed_qty)}{log.task_unit ? ` ${log.task_unit}` : ""} · Workers: {fmtQty(log.workers_deployed)}
+                                  </p>
+                                  {log.notes && <p className="text-muted">{log.notes}</p>}
+                                  {log.issues && (
+                                    <div className="p-2 rounded bg-warning/10 border border-warning/20 text-warning text-[10px] inline-flex items-center gap-1">
+                                      <Icon name="warning" className="w-3 h-3 shrink-0" /> <strong>Issue flagged:</strong> {log.issues}
+                                    </div>
+                                  )}
+                                  {log.photos && log.photos.length > 0 && (
+                                    <div className="flex flex-wrap gap-2 pt-1">
+                                      {log.photos.map((path) => (
+                                        <figure key={path} className="w-20">
+                                          <AuthImage
+                                            src={path.split("#")[0]}
+                                            alt={photoLabel(path) || "DPR photo"}
+                                            className="h-16 w-20 rounded border border-border-custom object-cover cursor-zoom-in"
+                                            fallback={<div className="h-16 w-20 rounded border border-border-custom bg-elevated" />}
+                                            onClick={(url) => window.open(url, "_blank")}
+                                          />
+                                          {photoLabel(path) && <figcaption className="mt-0.5 truncate text-[9px] text-muted">{photoLabel(path)}</figcaption>}
+                                        </figure>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div>
+                            <p className="text-[10px] font-bold uppercase tracking-wider text-muted mb-1.5">Labour</p>
+                            <p className="text-foreground">
+                              {fmtQty(workers)} worker{workers === 1 ? "" : "s"} in total
+                              {g.logs.length > 1 && (
+                                <span className="text-muted">
+                                  {" "}({g.logs.map((l) => `${fmtQty(l.workers_deployed)} on ${l.task_name || (l.task_id && tasks.find((t) => t.id === l.task_id)?.name) || "general work"}`).join(", ")})
+                                </span>
+                              )}
+                            </p>
+                          </div>
+
+                          <div>
+                            <p className="text-[10px] font-bold uppercase tracking-wider text-muted mb-1.5">Machines and equipment</p>
+                            {machines.length === 0 ? (
+                              <p className="text-muted">No machine log for this day. Rig and machine hours are written in the Equipment log book.</p>
+                            ) : (
+                              <div className="flex flex-wrap gap-1.5">
+                                {machines.map((m) => (
+                                  <span
+                                    key={m.id}
+                                    title={m.remarks || undefined}
+                                    className={`px-2 py-0.5 rounded border text-[10px] font-bold ${m.work_status === "breakdown" ? "bg-danger/10 text-danger border-danger/20" : "bg-elevated text-foreground border-border-custom"}`}
+                                  >
+                                    {m.equipment_name}{m.equipment_code ? ` (${m.equipment_code})` : ""}: {m.work_status === "worked" ? `${fmtQty(m.hours_worked)} h` : machineWord[m.work_status] || m.work_status}
+                                    {m.diesel_litres ? ` · ${fmtQty(m.diesel_litres)} L diesel` : ""}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            {tools.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5 pt-1.5">
+                                {tools.map((t) => (
+                                  <span
+                                    key={t.id}
+                                    className={`px-2 py-0.5 rounded border text-[10px] font-bold ${t.event === "found" ? "bg-success/10 text-success border-success/20" : "bg-danger/10 text-danger border-danger/20"}`}
+                                  >
+                                    {toolWord[t.event] || t.event}: {t.tool_name}{t.equipment_name ? `, ${t.equipment_name}` : ""}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          <div>
+                            <p className="text-[10px] font-bold uppercase tracking-wider text-muted mb-1.5">Material used</p>
+                            {matTotals.size === 0 ? (
+                              <p className="text-muted">No material was booked against this day.</p>
+                            ) : (
+                              <div className="flex flex-wrap gap-1.5">
+                                {[...matTotals.values()].map((m) => (
+                                  <span key={`${m.name}|${m.unit}`} className="px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20 text-[10px] font-bold">
+                                    {fmtQty(m.qty)} {m.unit} {m.name}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          <p className="text-[11px] text-muted">
+                            Weather: <strong className="text-foreground">{weathers.join(", ") || "not noted"}</strong>
+                            {" "}· Filed by: <strong className="text-foreground">{authors.join(", ") || "unknown"}</strong>
+                          </p>
+                        </div>
+                      )}
                     </div>
-                    <div className="border-l-2 border-border-custom pl-3 my-2 space-y-1">
-                      {viewAll && log.project_id && (
-                        <p className="text-[10px] font-bold uppercase tracking-wider text-primary">{siteName(log.project_id)}</p>
-                      )}
-                      {(log.task_name || (log.task_id && tasks.find((t) => t.id === log.task_id)?.name)) && (
-                        <p className="text-foreground text-xs font-bold">{log.task_name || tasks.find((t) => t.id === log.task_id)?.name}</p>
-                      )}
-                      <p className="text-foreground text-xs font-semibold">
-                        Qty Executed: {fmtQty(log.executed_qty)}{log.task_unit ? ` ${log.task_unit}` : ""} · Workers: {fmtQty(log.workers_deployed)}
-                      </p>
-                      {log.materials_consumed && log.materials_consumed.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 pt-1">
-                          {log.materials_consumed.map((m, mi) => (
-                            <span key={mi} className="px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20 text-[10px] font-bold">
-                              {fmtQty(m.quantity)} {m.unit} {m.material_name}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      {machinesFor(log).length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 pt-1">
-                          {machinesFor(log).map((m) => (
-                            <span
-                              key={m.id}
-                              title={m.remarks || undefined}
-                              className={`px-2 py-0.5 rounded border text-[10px] font-bold ${m.work_status === "breakdown" ? "bg-danger/10 text-danger border-danger/20" : "bg-elevated text-foreground border-border-custom"}`}
-                            >
-                              {m.equipment_name}{m.equipment_code ? ` (${m.equipment_code})` : ""}: {m.work_status === "worked" ? `${fmtQty(m.hours_worked)} h` : machineWord[m.work_status] || m.work_status}
-                              {m.diesel_litres ? ` · ${fmtQty(m.diesel_litres)} L diesel` : ""}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      {toolsFor(log).length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 pt-1">
-                          {toolsFor(log).map((t) => (
-                            <span
-                              key={t.id}
-                              className={`px-2 py-0.5 rounded border text-[10px] font-bold ${t.event === "found" ? "bg-success/10 text-success border-success/20" : "bg-danger/10 text-danger border-danger/20"}`}
-                            >
-                              {toolWord[t.event] || t.event}: {t.tool_name}{t.equipment_name ? `, ${t.equipment_name}` : ""}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      {log.notes && <p className="text-muted mt-1">{log.notes}</p>}
-                      {log.photos && log.photos.length > 0 && (
-                        <div className="flex flex-wrap gap-2 pt-1">
-                          {log.photos.map((path) => (
-                            <figure key={path} className="w-20">
-                              <AuthImage
-                                src={path.split("#")[0]}
-                                alt={photoLabel(path) || "DPR photo"}
-                                className="h-16 w-20 rounded border border-border-custom object-cover cursor-zoom-in"
-                                fallback={<div className="h-16 w-20 rounded border border-border-custom bg-elevated" />}
-                                onClick={(url) => window.open(url, "_blank")}
-                              />
-                              {photoLabel(path) && <figcaption className="mt-0.5 truncate text-[9px] text-muted">{photoLabel(path)}</figcaption>}
-                            </figure>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                    {log.issues && (
-                      <div className="p-2 rounded bg-warning/10 border border-warning/20 text-warning text-[10px] inline-flex items-center gap-1">
-                        <Icon name="warning" className="w-3 h-3 shrink-0" /> <strong>Issue Flagged:</strong> {log.issues}
-                      </div>
-                    )}
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>
