@@ -53,7 +53,7 @@ interface Bill {
 
 // A bill raised to the client (a sales invoice), shown read-only here; it is
 // made from the project's Transaction tab, where the money also gets received.
-type ApiDeduction = { deduction_type?: string; amount?: number | string };
+type ApiDeduction = { id?: string; deduction_type?: string; amount?: number | string; released_amount?: number | string | null };
 type ApiBill = { id: string; invoice_number: string; invoice_date?: string; due_date?: string | null; party_name?: string | null; total_payable?: number | string; paid_amount?: number | string; status?: string; approval_flag?: string; deductions?: ApiDeduction[] };
 
 interface ClientBill {
@@ -65,8 +65,28 @@ interface ClientBill {
   total: number;
   received: number;
   retention: number;
+  retentionReleased: number;
+  // The retention line the client is holding on this bill, so a release can
+  // be recorded against it.
+  retentionDeductionId: string | null;
   status: string;
   approved: boolean;
+}
+
+interface ClientDeposit {
+  id: string;
+  client_name: string;
+  deposit_type: string;
+  amount: number;
+  deposit_date: string;
+  purpose: string | null;
+  reference: string | null;
+  refundable: boolean;
+  refund_due_date: string | null;
+  refunded_amount: number;
+  refunded_on: string | null;
+  outstanding: number;
+  status: string;
 }
 
 interface ThreeWayMatchOption {
@@ -242,11 +262,117 @@ export default function SubcontractorBillingPage() {
         retention: (b.deductions || [])
           .filter((d) => d.deduction_type === "Retention")
           .reduce((x: number, d) => x + Number(d.amount || 0), 0),
+        retentionReleased: (b.deductions || [])
+          .filter((d) => d.deduction_type === "Retention")
+          .reduce((x: number, d) => x + Number(d.released_amount || 0), 0),
+        retentionDeductionId: (b.deductions || []).find((d) => d.deduction_type === "Retention")?.id || null,
         status: b.status || "Unpaid",
         approved: ["approved", "auto_approved"].includes(String(b.approval_flag || "").toLowerCase()),
       })));
     } catch (e) {
       console.error("Failed to fetch client bills", e);
+    }
+  };
+
+  // Retention the client gives back: recorded against the bill's retention
+  // line. The released amount goes back onto what the client still owes.
+  const [clientRetentionModal, setClientRetentionModal] = useState<{ bill: ClientBill; amount: string } | null>(null);
+  const [releasingRetention, setReleasingRetention] = useState(false);
+  const releaseClientRetention = async () => {
+    if (!clientRetentionModal || !clientRetentionModal.bill.retentionDeductionId) return;
+    const { bill, amount } = clientRetentionModal;
+    const held = Math.max(0, bill.retention - bill.retentionReleased);
+    const value = parseFloat(amount);
+    if (!(value > 0)) { alert("Enter the amount the client released."); return; }
+    if (value > held + 0.005) { alert(`The client is holding only ${fmtAmount(held)} on this bill.`); return; }
+    setReleasingRetention(true);
+    try {
+      const res = await fetch(`${getApiHost()}/apis/v3/billing/bills/${bill.id}/deductions/${bill.retentionDeductionId}/release`, {
+        method: "POST",
+        headers: { ...authHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({ released_amount: value }),
+      });
+      if (!res.ok) {
+        alert(detailToMessage(await readErrorDetail(res), "Could not record this release."));
+        return;
+      }
+      setClientRetentionModal(null);
+      await fetchClientBills();
+    } catch {
+      alert("Could not record this release. Please try again.");
+    } finally {
+      setReleasingRetention(false);
+    }
+  };
+
+  // Security deposits and EMD lodged with the client for this site.
+  const [deposits, setDeposits] = useState<ClientDeposit[]>([]);
+  const fetchDeposits = async () => {
+    try {
+      const res = await fetch(`${getApiHost()}/apis/v3/billing/client-deposits?project_id=${projectId}`, { headers: authHeaders() });
+      if (!res.ok) { console.error("Failed to fetch deposits", res.status); return; }
+      const data = await res.json();
+      setDeposits((data as ClientDeposit[]).map((d) => ({ ...d, amount: Number(d.amount), refunded_amount: Number(d.refunded_amount), outstanding: Number(d.outstanding) })));
+    } catch (e) {
+      console.error("Failed to fetch deposits", e);
+    }
+  };
+  const emptyDepositForm = { client_name: "", deposit_type: "Security Deposit", amount: "", deposit_date: new Date().toISOString().slice(0, 10), purpose: "", reference: "", refundable: true, refund_due_date: "" };
+  const [depositForm, setDepositForm] = useState<typeof emptyDepositForm | null>(null);
+  const [savingDeposit, setSavingDeposit] = useState(false);
+  const saveDeposit = async () => {
+    if (!depositForm) return;
+    const amount = parseFloat(depositForm.amount);
+    if (!depositForm.client_name.trim()) { alert("Say which client this deposit is with."); return; }
+    if (!(amount > 0)) { alert("Enter the amount lodged."); return; }
+    setSavingDeposit(true);
+    try {
+      const res = await fetch(`${getApiHost()}/apis/v3/billing/client-deposits`, {
+        method: "POST",
+        headers: { ...authHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({
+          company_id: companyId,
+          project_id: projectId,
+          client_name: depositForm.client_name.trim(),
+          deposit_type: depositForm.deposit_type,
+          amount,
+          deposit_date: depositForm.deposit_date,
+          purpose: depositForm.purpose.trim() || null,
+          reference: depositForm.reference.trim() || null,
+          refundable: depositForm.refundable,
+          refund_due_date: depositForm.refundable && depositForm.refund_due_date ? depositForm.refund_due_date : null,
+        }),
+      });
+      if (!res.ok) {
+        alert(detailToMessage(await readErrorDetail(res), "Could not save this deposit."));
+        return;
+      }
+      setDepositForm(null);
+      await fetchDeposits();
+    } catch {
+      alert("Could not save this deposit. Please try again.");
+    } finally {
+      setSavingDeposit(false);
+    }
+  };
+  const refundDeposit = async (d: ClientDeposit) => {
+    const input = window.prompt(`How much did the client refund? ${fmtAmount(d.outstanding)} is still with them.`, String(d.outstanding));
+    if (input === null) return;
+    const value = parseFloat(input);
+    if (!(value > 0)) { alert("Enter the amount refunded."); return; }
+    try {
+      const res = await fetch(`${getApiHost()}/apis/v3/billing/client-deposits/${d.id}/refund`, {
+        method: "POST",
+        headers: { ...authHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({ refunded_amount: value }),
+      });
+      if (!res.ok) {
+        alert(detailToMessage(await readErrorDetail(res), "Could not record this refund."));
+        return;
+      }
+      await fetchDeposits();
+    } catch {
+      alert("Could not record this refund. Please try again.");
     }
   };
 
@@ -336,6 +462,7 @@ export default function SubcontractorBillingPage() {
         fetchBills(nameMap),
         fetchNotes(nameMap),
         fetchClientBills(),
+        fetchDeposits(),
       ]);
       setLoadedFor(projectId);
     })();
@@ -812,16 +939,32 @@ export default function SubcontractorBillingPage() {
             const billed = live.reduce((x, b) => x + b.total, 0);
             const received = live.reduce((x, b) => x + Math.min(b.received, b.total), 0);
             const overdue = live.filter((b) => dueOf(b) > 0 && b.dueDate && b.dueDate.slice(0, 10) < today);
-            const retention = live.reduce((x, b) => x + b.retention, 0);
+            const retentionWithheld = live.reduce((x, b) => x + b.retention, 0);
+            const retentionBack = live.reduce((x, b) => x + b.retentionReleased, 0);
+            const retention = Math.max(0, retentionWithheld - retentionBack);
+            const heldOf = (b: ClientBill) => Math.max(0, b.retention - b.retentionReleased);
+            const depositsLodged = deposits.reduce((x, d) => x + d.amount, 0);
+            const depositsBack = deposits.reduce((x, d) => x + d.refunded_amount, 0);
+            const depositsWith = deposits.filter((d) => d.refundable).reduce((x, d) => x + d.outstanding, 0);
+            // One line per client: retention and deposits side by side.
+            const byClient = new Map<string, { retWithheld: number; retReleased: number; depLodged: number; depRefunded: number; depWith: number }>();
+            const rowFor = (name: string) => {
+              if (!byClient.has(name)) byClient.set(name, { retWithheld: 0, retReleased: 0, depLodged: 0, depRefunded: 0, depWith: 0 });
+              return byClient.get(name)!;
+            };
+            live.forEach((b) => { if (b.retention > 0) { const r = rowFor(b.client); r.retWithheld += b.retention; r.retReleased += b.retentionReleased; } });
+            deposits.forEach((d) => { const r = rowFor(d.client_name); r.depLodged += d.amount; r.depRefunded += d.refunded_amount; if (d.refundable) r.depWith += d.outstanding; });
+            const clientRows = Array.from(byClient.entries()).sort((a, b) => a[0].localeCompare(b[0]));
             const cards = [
               { label: "Billed to client", value: fmtINR(billed), sub: `${live.length} bill${live.length === 1 ? "" : "s"}`, color: "text-foreground" },
               { label: "Received", value: fmtINR(received), sub: "Money in against these bills", color: "text-success" },
               { label: "Still to receive", value: fmtINR(billed - received), sub: `${overdue.length} overdue`, color: overdue.length ? "text-danger" : "text-warning" },
-              { label: "Retention held by client", value: fmtINR(retention), sub: "Kept back from your bills", color: "text-info" },
+              { label: "Retention held by client", value: fmtINR(retention), sub: retentionBack > 0 ? `${fmtINR(retentionWithheld)} kept back, ${fmtINR(retentionBack)} given back` : "Kept back from your bills", color: "text-info" },
+              { label: "Deposits with client", value: fmtINR(depositsWith), sub: deposits.length ? `${fmtINR(depositsLodged)} lodged, ${fmtINR(depositsBack)} refunded` : "Security deposit and EMD", color: "text-info" },
             ];
             return (
             <div className="space-y-6">
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-4">
                 {cards.map((s) => (
                   <div key={s.label} className="bg-card border border-border-custom rounded-lg p-4">
                     <span className="text-[10px] font-bold text-muted uppercase tracking-wider block">{s.label}</span>
@@ -893,6 +1036,16 @@ export default function SubcontractorBillingPage() {
                                   {approvingClientBill === b.id ? "Approving..." : "Approve"}
                                 </button>
                               )}
+                              {!cancelled && b.approved && b.retentionDeductionId && heldOf(b) > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setClientRetentionModal({ bill: b, amount: String(heldOf(b)) })}
+                                  className="text-info hover:underline font-bold cursor-pointer"
+                                  title={`The client is holding ${fmtAmount(heldOf(b))} on this bill`}
+                                >
+                                  Retention released
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={async () => {
@@ -910,6 +1063,120 @@ export default function SubcontractorBillingPage() {
                     </tbody>
                   </table>
                 </div>
+                )}
+              </div>
+
+              {/* Retention and deposits, client by client for this site */}
+              <div className="bg-card border border-border-custom rounded-lg overflow-hidden">
+                <div className="px-5 py-4 border-b border-border-custom">
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-muted">Money the client is holding</h2>
+                  <p className="text-[11px] text-muted mt-1">
+                    Retention is kept back from each bill and given back later. Deposits are what you lodged with the client, such as security deposit or EMD. Both are shown for this site only.
+                  </p>
+                </div>
+                {clientRows.length === 0 ? (
+                  <div className="px-5 py-6 text-xs text-muted">The client is not holding any retention or deposit on this site yet.</div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-left whitespace-nowrap">
+                      <thead>
+                        <tr className="border-b border-border-custom text-muted">
+                          <th className="px-5 py-3 font-bold">Client</th>
+                          <th className="px-5 py-3 font-bold text-right">Retention kept back</th>
+                          <th className="px-5 py-3 font-bold text-right">Retention given back</th>
+                          <th className="px-5 py-3 font-bold text-right">Retention still held</th>
+                          <th className="px-5 py-3 font-bold text-right">Deposits lodged</th>
+                          <th className="px-5 py-3 font-bold text-right">Deposits refunded</th>
+                          <th className="px-5 py-3 font-bold text-right">Deposits still held</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {clientRows.map(([name, r]) => (
+                          <tr key={name} className="border-b border-border-custom">
+                            <td className="px-5 py-3.5 font-semibold text-foreground">{name}</td>
+                            <td className="px-5 py-3.5 text-right text-foreground">{fmtAmount(r.retWithheld)}</td>
+                            <td className="px-5 py-3.5 text-right text-success">{fmtAmount(r.retReleased)}</td>
+                            <td className="px-5 py-3.5 text-right font-bold text-foreground">{fmtAmount(Math.max(0, r.retWithheld - r.retReleased))}</td>
+                            <td className="px-5 py-3.5 text-right text-foreground">{fmtAmount(r.depLodged)}</td>
+                            <td className="px-5 py-3.5 text-right text-success">{fmtAmount(r.depRefunded)}</td>
+                            <td className="px-5 py-3.5 text-right font-bold text-foreground">{fmtAmount(r.depWith)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* Security deposit and EMD ledger */}
+              <div className="bg-card border border-border-custom rounded-lg overflow-hidden">
+                <div className="px-5 py-4 border-b border-border-custom flex items-center justify-between gap-4">
+                  <div>
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-muted">Security deposit and EMD</h2>
+                    <p className="text-[11px] text-muted mt-1">Write down each deposit you lodge with a client, and mark it when the client pays it back.</p>
+                  </div>
+                  {projectId && (
+                    <button
+                      type="button"
+                      onClick={() => setDepositForm({ ...emptyDepositForm })}
+                      className="text-xs font-bold text-primary hover:underline cursor-pointer whitespace-nowrap"
+                    >
+                      + Add deposit
+                    </button>
+                  )}
+                </div>
+                {deposits.length === 0 ? (
+                  <div className="px-5 py-6 text-xs text-muted">No deposit recorded for this site. Press Add deposit when you lodge a security deposit or EMD with the client.</div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-left whitespace-nowrap">
+                      <thead>
+                        <tr className="border-b border-border-custom text-muted">
+                          <th className="px-5 py-3 font-bold">Client</th>
+                          <th className="px-5 py-3 font-bold">Type</th>
+                          <th className="px-5 py-3 font-bold">Lodged on</th>
+                          <th className="px-5 py-3 font-bold">Purpose</th>
+                          <th className="px-5 py-3 font-bold text-right">Amount</th>
+                          <th className="px-5 py-3 font-bold text-right">Refunded</th>
+                          <th className="px-5 py-3 font-bold text-right">Still held</th>
+                          <th className="px-5 py-3 font-bold">Refund due</th>
+                          <th className="px-5 py-3 font-bold">Status</th>
+                          <th className="px-5 py-3 font-bold text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {deposits.map((d) => {
+                          const late = d.refundable && d.outstanding > 0 && !!d.refund_due_date && d.refund_due_date.slice(0, 10) < today;
+                          return (
+                            <tr key={d.id} className="border-b border-border-custom">
+                              <td className="px-5 py-3.5 font-semibold text-foreground">{d.client_name}</td>
+                              <td className="px-5 py-3.5 text-muted">{d.deposit_type}</td>
+                              <td className="px-5 py-3.5 text-muted">{formatDate(d.deposit_date)}</td>
+                              <td className="px-5 py-3.5 text-muted">{d.purpose || ""}</td>
+                              <td className="px-5 py-3.5 text-right font-bold text-foreground">{fmtAmount(d.amount)}</td>
+                              <td className="px-5 py-3.5 text-right text-success">{fmtAmount(d.refunded_amount)}</td>
+                              <td className="px-5 py-3.5 text-right font-bold text-foreground">{d.refundable ? fmtAmount(d.outstanding) : "Not refundable"}</td>
+                              <td className={`px-5 py-3.5 ${late ? "text-danger font-semibold" : "text-muted"}`}>
+                                {d.refundable ? (d.refund_due_date ? formatDate(d.refund_due_date) : "Not set") : ""}{late ? " (overdue)" : ""}
+                              </td>
+                              <td className="px-5 py-3.5">
+                                <Badge tone={d.status === "Refunded" ? "success" : d.status === "Part refunded" ? "warning" : d.status === "Not refundable" ? "neutral" : "info"}>
+                                  {d.status === "Held" ? "With client" : d.status}
+                                </Badge>
+                              </td>
+                              <td className="px-5 py-3.5 text-right">
+                                {d.refundable && d.outstanding > 0 && (
+                                  <button type="button" onClick={() => refundDeposit(d)} className="text-success hover:underline font-bold cursor-pointer">
+                                    Refund received
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 )}
               </div>
             </div>
@@ -1718,6 +1985,104 @@ export default function SubcontractorBillingPage() {
                 className="px-4 py-2 bg-elevated hover:bg-card border border-border-custom text-foreground text-xs font-semibold rounded-lg transition-all cursor-pointer"
               >
                 Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Client retention release dialog */}
+      {clientRetentionModal && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={() => setClientRetentionModal(null)}>
+          <div className="bg-card border border-border-custom rounded-lg w-full max-w-md p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
+            <div>
+              <h3 className="text-sm font-bold text-foreground uppercase tracking-wider font-sans">Retention given back by client</h3>
+              <p className="text-[11px] text-muted mt-1">{clientRetentionModal.bill.client} · Bill #{clientRetentionModal.bill.number}</p>
+            </div>
+            <p className="text-xs text-muted">
+              The client is holding {fmtAmount(Math.max(0, clientRetentionModal.bill.retention - clientRetentionModal.bill.retentionReleased))} on this bill. The amount you enter is added back to what the client owes you on it. Record the money itself with Payment In when it arrives.
+            </p>
+            <div>
+              <label className="text-[10px] uppercase font-bold text-muted block mb-1">Amount released (₹)</label>
+              <input
+                type="number"
+                min={0}
+                value={clientRetentionModal.amount}
+                onChange={(e) => setClientRetentionModal({ ...clientRetentionModal, amount: e.target.value })}
+                className="w-full bg-background border border-border-custom rounded px-3 py-2 text-xs text-foreground"
+              />
+            </div>
+            <div className="flex justify-end gap-3">
+              <button type="button" onClick={() => setClientRetentionModal(null)} className="text-xs font-bold text-muted hover:text-foreground cursor-pointer">Cancel</button>
+              <button type="button" disabled={releasingRetention} onClick={releaseClientRetention} className="text-xs font-bold text-primary hover:underline cursor-pointer disabled:opacity-50">
+                {releasingRetention ? "Saving..." : "Save release"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add deposit dialog */}
+      {depositForm && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={() => setDepositForm(null)}>
+          <div className="bg-card border border-border-custom rounded-lg w-full max-w-lg p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
+            <h3 className="text-sm font-bold text-foreground uppercase tracking-wider font-sans">Add deposit with client</h3>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="col-span-2">
+                <label className="text-[10px] uppercase font-bold text-muted block mb-1">Client</label>
+                <input
+                  list="deposit-client-names"
+                  value={depositForm.client_name}
+                  onChange={(e) => setDepositForm({ ...depositForm, client_name: e.target.value })}
+                  placeholder="For example Godrej Properties"
+                  className="w-full bg-background border border-border-custom rounded px-3 py-2 text-xs text-foreground"
+                />
+                <datalist id="deposit-client-names">
+                  {Array.from(new Set(clientBills.map((b) => b.client))).map((n) => <option key={n} value={n} />)}
+                </datalist>
+              </div>
+              <div>
+                <label className="text-[10px] uppercase font-bold text-muted block mb-1">Type</label>
+                <select
+                  value={depositForm.deposit_type}
+                  onChange={(e) => setDepositForm({ ...depositForm, deposit_type: e.target.value })}
+                  className="w-full bg-background border border-border-custom rounded px-3 py-2 text-xs text-foreground"
+                >
+                  <option value="Security Deposit">Security deposit</option>
+                  <option value="EMD">EMD</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-[10px] uppercase font-bold text-muted block mb-1">Amount (₹)</label>
+                <input type="number" min={0} value={depositForm.amount} onChange={(e) => setDepositForm({ ...depositForm, amount: e.target.value })} className="w-full bg-background border border-border-custom rounded px-3 py-2 text-xs text-foreground" />
+              </div>
+              <div>
+                <label className="text-[10px] uppercase font-bold text-muted block mb-1">Lodged on</label>
+                <input type="date" value={depositForm.deposit_date} onChange={(e) => setDepositForm({ ...depositForm, deposit_date: e.target.value })} className="w-full bg-background border border-border-custom rounded px-3 py-2 text-xs text-foreground" />
+              </div>
+              <div>
+                <label className="text-[10px] uppercase font-bold text-muted block mb-1">Cheque or transfer reference</label>
+                <input value={depositForm.reference} onChange={(e) => setDepositForm({ ...depositForm, reference: e.target.value })} className="w-full bg-background border border-border-custom rounded px-3 py-2 text-xs text-foreground" />
+              </div>
+              <div className="col-span-2">
+                <label className="text-[10px] uppercase font-bold text-muted block mb-1">What it is for</label>
+                <input value={depositForm.purpose} onChange={(e) => setDepositForm({ ...depositForm, purpose: e.target.value })} placeholder="For example tender security for the piling work" className="w-full bg-background border border-border-custom rounded px-3 py-2 text-xs text-foreground" />
+              </div>
+              <label className="col-span-2 flex items-center gap-2 text-xs text-foreground">
+                <input type="checkbox" checked={depositForm.refundable} onChange={(e) => setDepositForm({ ...depositForm, refundable: e.target.checked })} />
+                The client pays this back
+              </label>
+              {depositForm.refundable && (
+                <div className="col-span-2">
+                  <label className="text-[10px] uppercase font-bold text-muted block mb-1">Refund expected by</label>
+                  <input type="date" value={depositForm.refund_due_date} onChange={(e) => setDepositForm({ ...depositForm, refund_due_date: e.target.value })} className="w-full bg-background border border-border-custom rounded px-3 py-2 text-xs text-foreground" />
+                </div>
+              )}
+            </div>
+            <div className="flex justify-end gap-3">
+              <button type="button" onClick={() => setDepositForm(null)} className="text-xs font-bold text-muted hover:text-foreground cursor-pointer">Cancel</button>
+              <button type="button" disabled={savingDeposit} onClick={saveDeposit} className="text-xs font-bold text-primary hover:underline cursor-pointer disabled:opacity-50">
+                {savingDeposit ? "Saving..." : "Save deposit"}
               </button>
             </div>
           </div>

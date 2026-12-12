@@ -760,6 +760,25 @@ class TransactionDeduction(Base):
     released_amount = Column(Numeric(18, 2), nullable=True)
     created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
 
+class ClientDeposit(Base):
+    """Security deposit / EMD lodged with a client for a site, and its refund."""
+    __tablename__ = "client_deposits"
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False)
+    project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    client_name = Column(String(255), nullable=False)
+    deposit_type = Column(String(50), nullable=False, default="Security Deposit")  # Security Deposit / EMD
+    amount = Column(Numeric(18, 2), nullable=False)
+    deposit_date = Column(Date, nullable=False)
+    purpose = Column(String(500), nullable=True)
+    reference = Column(String(255), nullable=True)  # cheque / DD / bank txn ref
+    refundable = Column(Boolean, nullable=False, default=True)
+    refund_due_date = Column(Date, nullable=True)
+    refunded_amount = Column(Numeric(18, 2), nullable=False, default=0)
+    refunded_on = Column(Date, nullable=True)
+    notes = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
+
 class DebitNote(Base):
     __tablename__ = "debit_notes"
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)

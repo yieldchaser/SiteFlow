@@ -1,7 +1,8 @@
 import json
 import logging
+from sqlalchemy.exc import ProgrammingError
 from uuid import UUID
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Response, status, Query
 
@@ -1864,6 +1865,138 @@ def release_retention(bill_id: UUID, deduction_id: UUID, req: Optional[Retention
         released_at=ded.released_at,
         released_amount=float(ded.released_amount) if ded.released_amount is not None else None,
     )
+
+
+# --- Security deposits / EMD lodged with a client ---
+class ClientDepositCreateRequest(BaseModel):
+    project_id: UUID
+    company_id: UUID
+    client_name: str = Field(..., min_length=1, max_length=255)
+    deposit_type: str = Field("Security Deposit", pattern="^(Security Deposit|EMD)$")
+    amount: float = Field(..., gt=0)
+    deposit_date: date
+    purpose: Optional[str] = Field(None, max_length=500)
+    reference: Optional[str] = Field(None, max_length=255)
+    refundable: bool = True
+    refund_due_date: Optional[date] = None
+    notes: Optional[str] = Field(None, max_length=2000)
+
+
+class ClientDepositRefundRequest(BaseModel):
+    refunded_amount: Optional[float] = Field(None, gt=0)
+    refunded_on: Optional[date] = None
+
+
+class ClientDepositResponse(BaseModel):
+    id: UUID
+    project_id: UUID
+    client_name: str
+    deposit_type: str
+    amount: float
+    deposit_date: date
+    purpose: Optional[str] = None
+    reference: Optional[str] = None
+    refundable: bool
+    refund_due_date: Optional[date] = None
+    refunded_amount: float
+    refunded_on: Optional[date] = None
+    outstanding: float
+    status: str  # Held, Part refunded, Refunded, Not refundable
+    notes: Optional[str] = None
+
+
+def _client_deposit_response(d: "models.ClientDeposit") -> ClientDepositResponse:
+    amount = float(d.amount)
+    refunded = float(d.refunded_amount or 0.0)
+    outstanding = round(max(0.0, amount - refunded), 2)
+    if not d.refundable:
+        state = "Not refundable"
+    elif outstanding <= 0:
+        state = "Refunded"
+    elif refunded > 0:
+        state = "Part refunded"
+    else:
+        state = "Held"
+    return ClientDepositResponse(
+        id=d.id, project_id=d.project_id, client_name=d.client_name,
+        deposit_type=d.deposit_type, amount=amount, deposit_date=d.deposit_date,
+        purpose=d.purpose, reference=d.reference, refundable=bool(d.refundable),
+        refund_due_date=d.refund_due_date, refunded_amount=refunded,
+        refunded_on=d.refunded_on, outstanding=outstanding, status=state, notes=d.notes,
+    )
+
+
+@router.get("/client-deposits", response_model=List[ClientDepositResponse])
+def get_client_deposits(project_id: UUID, db: Session = Depends(get_db), _: None = Depends(verify_project_access), current_user: User = Depends(get_current_user)):
+    project = db.query(Project).filter(Project.id == project_id).first()
+    require_module_view(db, current_user, project.company_id, "billing")
+    try:
+        rows = db.query(models.ClientDeposit).filter(
+            models.ClientDeposit.project_id == project_id,
+            models.ClientDeposit.company_id == project.company_id,
+        ).order_by(models.ClientDeposit.deposit_date.desc(), models.ClientDeposit.created_at.desc()).all()
+    except ProgrammingError:
+        # client_deposits migration not applied on this database yet; the
+        # feature stays dormant (empty) instead of 500-ing the Client Bills
+        # tab. Adding a deposit still returns a clear error until migrated.
+        db.rollback()
+        return []
+    return [_client_deposit_response(d) for d in rows]
+
+
+@router.post("/client-deposits", response_model=ClientDepositResponse, status_code=201)
+def create_client_deposit(req: ClientDepositCreateRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    get_company_membership(db, current_user, req.company_id)
+    verify_project_in_company(db, req.project_id, req.company_id)
+    require_permission(db, current_user, req.company_id, "billing:edit")
+    if not req.refundable and req.refund_due_date is not None:
+        raise HTTPException(status_code=422, detail="A deposit that does not come back cannot have a refund date")
+    d = models.ClientDeposit(
+        company_id=req.company_id,
+        project_id=req.project_id,
+        client_name=req.client_name.strip(),
+        deposit_type=req.deposit_type,
+        amount=round(req.amount, 2),
+        deposit_date=req.deposit_date,
+        purpose=(req.purpose or "").strip() or None,
+        reference=(req.reference or "").strip() or None,
+        refundable=req.refundable,
+        refund_due_date=req.refund_due_date,
+        refunded_amount=0,
+        notes=(req.notes or "").strip() or None,
+    )
+    db.add(d)
+    db.commit()
+    db.refresh(d)
+    return _client_deposit_response(d)
+
+
+@router.post("/client-deposits/{deposit_id}/refund", response_model=ClientDepositResponse)
+def refund_client_deposit(deposit_id: UUID, req: Optional[ClientDepositRefundRequest] = None, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Record money the client gave back. Omitting the amount refunds whatever is still held."""
+    d = db.query(models.ClientDeposit).filter(models.ClientDeposit.id == deposit_id).first()
+    if not d:
+        raise HTTPException(status_code=404, detail="Deposit not found")
+    get_company_membership(db, current_user, d.company_id)
+    require_permission(db, current_user, d.company_id, "billing:edit")
+    if not d.refundable:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This deposit is marked as not refundable")
+    already = float(d.refunded_amount or 0.0)
+    outstanding = round(float(d.amount) - already, 2)
+    if outstanding <= 0:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This deposit is already fully refunded")
+    amount = round(float(req.refunded_amount), 2) if req is not None and req.refunded_amount is not None else outstanding
+    if amount > outstanding:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Refund of \u20b9{amount:,.2f} exceeds the \u20b9{outstanding:,.2f} still held",
+        )
+    d.refunded_amount = round(already + amount, 2)
+    d.refunded_on = (req.refunded_on if req is not None and req.refunded_on else None) or datetime.now(timezone.utc).date()
+    db.add(d)
+    db.commit()
+    db.refresh(d)
+    return _client_deposit_response(d)
 
 
 # 3. Debit Notes
