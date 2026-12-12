@@ -996,6 +996,11 @@ class ProjectUpdateSchema(BaseModel):
     code: Optional[str] = None
     address: Optional[str] = None
     city: Optional[str] = None
+    # Site state = GST place of supply; drives IGST vs CGST/SGST on documents.
+    state: Optional[str] = None
+    # Issuing branch: its GSTIN/address print on the document when the company
+    # uses branch-wise document identity.
+    branch_id: Optional[UUID] = None
     location: Optional[str] = None
     attendance_radius_meters: Optional[int] = None
     status: Optional[str] = Field(None, pattern=PROJECT_STATUS_PATTERN)
@@ -1012,6 +1017,8 @@ class ProjectResponseSchema(BaseModel):
     code: Optional[str] = None
     address: Optional[str] = None
     city: Optional[str] = None
+    state: Optional[str] = None
+    branch_id: Optional[UUID] = None
     location: Optional[str] = None
     attendance_radius_meters: int
     status: str
@@ -1119,6 +1126,10 @@ def update_project_v3(project_id: UUID, payload: ProjectUpdateSchema, db: Sessio
         proj.address = payload.address
     if payload.city is not None:
         proj.city = payload.city
+    if payload.state is not None:
+        proj.state = payload.state
+    if payload.branch_id is not None:
+        proj.branch_id = payload.branch_id
     if payload.location is not None:
         proj.location = payload.location
     if payload.attendance_radius_meters is not None:
