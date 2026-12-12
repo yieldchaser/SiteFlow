@@ -813,6 +813,10 @@ export default function ProcurementPage() {
       alert("Some PO items are missing references; GRN not submitted");
       return;
     }
+    if (!grnReceivedBy) {
+      alert("Select who received the goods (Store / Site Incharge). This name prints on the GRN, not the admin.");
+      return;
+    }
 
     savingRef.current.grn = true;
     setSavingGRN(true);
@@ -1714,7 +1718,7 @@ export default function ProcurementPage() {
               </div>
 
               <div className="space-y-1">
-                <label className="text-muted">Received By (Store / Site Incharge)</label>
+                <label className="text-muted">Received By (Store / Site Incharge) <span className="text-danger">*</span></label>
                 <select value={grnReceivedBy} onChange={(e) => setGrnReceivedBy(e.target.value)} className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground">
                   <option value="">Me</option>
                   {teamMembers.map((t) => (

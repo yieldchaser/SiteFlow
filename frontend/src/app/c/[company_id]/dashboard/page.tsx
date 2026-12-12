@@ -477,11 +477,11 @@ export default function DashboardPage() {
             <a
               href={`/c/${companyId}/d/integrations/tally`}
               className="flex items-center gap-2 px-3 py-1 rounded-full bg-elevated border border-border-custom text-xs text-muted hover:text-foreground"
-              title="Open Tally to download vouchers and import them"
+              title="Open Tally to sync SiteFlow bills and payments as vouchers (party masters already imported separately)"
             >
               <span className={`h-2 w-2 rounded-full ${tallyLastSync ? "bg-success" : "bg-muted"}`} />
               <span>
-                Tally: {tallyLastSync === undefined ? "..." : tallyLastSync ? `last imported ${formatDate(tallyLastSync)}` : "not imported yet"}
+                Tally: {tallyLastSync === undefined ? "..." : tallyLastSync ? `vouchers synced ${formatDate(tallyLastSync)}` : "no vouchers synced yet"}
               </span>
             </a>
           </div>
