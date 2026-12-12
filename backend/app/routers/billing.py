@@ -1233,13 +1233,13 @@ def get_bill_pdf(bill_id: UUID, db: Session = Depends(get_db), current_user=Depe
         totals_lines.append(f"Paid Amount: {paid:.2f}")
         totals_lines.append(f"Balance Due: {max(float(bill.total_payable or 0) - paid, 0):.2f}")
 
-    # R2-399: the remaining Rule 46 elements - the invoice amount in words,
-    # the reverse-charge declaration, and a signature block (rendered above
-    # the company's uploaded signature image when one exists).
+    # R2-399: the remaining Rule 46 elements - the invoice amount in words
+    # and the reverse-charge declaration. The signatory block ("For <company>
+    # / Authorised Signatory", above any uploaded signature image) is now
+    # rendered uniformly in the PDF footer band by generate_document_pdf, so
+    # it is no longer appended here (that printed it twice).
     totals_lines.append(f"Amount in Words: {_amount_in_words(bill.total_payable)}")
     totals_lines.append("Tax Payable Under Reverse Charge: No")
-    totals_lines.append(f"For {company_name or 'the supplier'}")
-    totals_lines.append("Authorised Signatory")
 
     pdf_bytes = generate_document_pdf(
         title=type_label,
