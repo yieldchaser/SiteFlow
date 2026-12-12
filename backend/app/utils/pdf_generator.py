@@ -536,7 +536,10 @@ def generate_document_pdf(
     LEFT, RIGHT = 40, 555
     WIDTH = RIGHT - LEFT
     TOP = 802
-    BOTTOM = 175 if (signature or stamp) else 60
+    # Footer band is always reserved on these documents (invoice / PO / bill):
+    # they carry an "Authorised Signatory" block whether or not a signature
+    # image was uploaded, so leave room for it even with no branding assets.
+    BOTTOM = 175
 
     pages = []          # list of op lists
     state = {"ops": None, "y": TOP}
@@ -753,6 +756,12 @@ def generate_document_pdf(
                 name, spec, w, h = placed
                 x = RIGHT - w if placed is stamp else LEFT + 20
                 ops += _image_draw_ops(name, spec, x, 58, w, h)
+            # Authorised Signatory block, bottom-right. Printed on every one of
+            # these documents even without an uploaded signature image, since a
+            # PO / tax invoice is not complete without a signatory line.
+            if company_name:
+                text(RIGHT, 160, f"For {company_name}", "F2", 9, align="right")
+            text(RIGHT, 48, "Authorised Signatory", "F1", 8.5, gray=0.3, align="right")
 
     pdf = bytearray(b"%PDF-1.4\n")
     objects = []
