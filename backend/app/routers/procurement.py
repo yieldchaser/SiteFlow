@@ -1904,11 +1904,37 @@ def get_po_pdf(po_id: UUID, db: Session = Depends(get_db), current_user=Depends(
     if not table_rows:
         table_rows.append(["(No line items)", "", "", "", "", "", ""])
 
-    totals_lines = [
-        f"Gross Amount: {po.gross_amount}",
-        f"Tax Amount: {po.tax_amount}",
-        f"Total Amount: {po.total_amount}",
-    ]
+    # GST split on the PO like the sales invoice (R2-041/125/319): place of
+    # supply is the SITE (Project.state); compare it to the vendor's GSTIN
+    # prefix. Same state -> CGST+SGST halves, different (or site state absent
+    # with an inter-state vendor) -> IGST full. Forward-only, no data rewrite.
+    vendor_gstin = ""
+    _vteam = db.query(CompanyTeam).filter(CompanyTeam.id == po.vendor_id).first() if po.vendor_id else None
+    if _vteam and _vteam.library_party_id:
+        _vparty = db.query(LibraryParty).filter(LibraryParty.id == _vteam.library_party_id).first()
+        vendor_gstin = (getattr(_vparty, "tax_no", "") or "").strip() if _vparty else ""
+    tax_amount = float(po.tax_amount or 0)
+    totals_lines = [f"Gross Amount: {float(po.gross_amount or 0):.2f}"]
+    if tax_amount > 0:
+        inter_state = False
+        try:
+            from app.gst_utils import project_state_code as _proj_code, is_inter_state as _is_inter
+            _site_code = _proj_code(getattr(project, "state", None) if project else None)
+            _inter_val = _is_inter(getattr(project, "state", None) if project else None, vendor_gstin)
+            if _site_code and _inter_val is not None:
+                inter_state = bool(_inter_val)
+            elif vendor_gstin and _site_code:
+                inter_state = vendor_gstin[:2] != _site_code
+        except Exception:
+            inter_state = False
+        if inter_state:
+            totals_lines.append(f"IGST: {tax_amount:.2f}")
+        else:
+            cgst = round(tax_amount / 2, 2)
+            totals_lines.append(f"CGST: {cgst:.2f}")
+            totals_lines.append(f"SGST: {(tax_amount - cgst):.2f}")
+    totals_lines.append(f"Tax Amount: {tax_amount:.2f}")
+    totals_lines.append(f"Total Amount: {float(po.total_amount or 0):.2f}")
 
     pdf_bytes = generate_document_pdf(
         title="Purchase Order",
