@@ -285,6 +285,9 @@ export default function FinancePage() {
   const [companyParties, setCompanyParties] = useState<any[]>([]);
   const [showAddPartyModal, setShowAddPartyModal] = useState(false);
   const [partyTabStatus, setPartyTabStatus] = useState("All");
+  // Sort the party ledger by any column. Default: largest balance owed first,
+  // so the biggest dues sit at the top instead of alphabetical-by-import order.
+  const [partySort, setPartySort] = useState<{ key: string; dir: number }>({ key: "balance", dir: 1 });
   const [newParty, setNewParty] = useState({
     name: "", phone: "", email: "", party_type: "Supplier", address: "",
     party_id_custom: "", date_of_joining: "", aadhaar_number: "", pan_number: "",
@@ -1921,13 +1924,34 @@ export default function FinancePage() {
               const matchS = partyTabStatus === "All" || (partyTabStatus === "Active" ? p.status !== "Settled" : p.status === "Settled");
               return matchQ && matchS;
             });
+            const sortedParties = [...filteredParties];
+            if (partySort.key) {
+              sortedParties.sort((a, b) => {
+                let av: any, bv: any;
+                switch (partySort.key) {
+                  case "name": av = (a.name || "").toLowerCase(); bv = (b.name || "").toLowerCase(); break;
+                  case "type": av = a.party_type || ""; bv = b.party_type || ""; break;
+                  // Balance sorts by size of the amount, not its sign, so the
+                  // biggest dues (either direction) group together.
+                  case "balance": av = Math.abs(a.balance || 0); bv = Math.abs(b.balance || 0); break;
+                  case "status": av = a.status || ""; bv = b.status || ""; break;
+                  default: av = 0; bv = 0;
+                }
+                if (av < bv) return -partySort.dir;
+                if (av > bv) return partySort.dir;
+                return 0;
+              });
+            }
+            const toggleSort = (key: string) =>
+              setPartySort(s => s.key === key ? { key, dir: -s.dir } : { key, dir: key === "balance" ? 1 : -1 });
+            const sortArrow = (key: string) => partySort.key === key ? (partySort.dir === 1 ? " ↓" : " ↑") : "";
             const exportCsv = () => {
               // R2-755: party names and IDs are user-controlled free text; the
               // shared writer neutralises formulas as well as quoting.
               downloadCsv(
                 `parties-${todayLocalISO()}.csv`,
                 ["Party ID", "Name", "Type", "Balance", "Status"],
-                filteredParties.map(p => [p.party_id_custom || "", p.name, p.party_type || "", csvMoney(p.balance), p.status]),
+                sortedParties.map(p => [p.party_id_custom || "", p.name, p.party_type || "", csvMoney(p.balance), p.status]),
               );
             };
             return (
@@ -2009,14 +2033,14 @@ export default function FinancePage() {
                 <table className="w-full text-xs text-left">
                   <thead className="bg-input/60 text-muted uppercase text-[10px] tracking-wider">
                     <tr>
-                      <th className="p-3 font-semibold">Party Details</th>
-                      <th className="p-3 font-semibold">Type</th>
-                      <th className="p-3 font-semibold text-right">Balance (₹)</th>
-                      <th className="p-3 font-semibold">Status</th>
+                      <th className="p-3 font-semibold cursor-pointer select-none hover:text-foreground" onClick={() => toggleSort("name")}>Party Details{sortArrow("name")}</th>
+                      <th className="p-3 font-semibold cursor-pointer select-none hover:text-foreground" onClick={() => toggleSort("type")}>Type{sortArrow("type")}</th>
+                      <th className="p-3 font-semibold text-right cursor-pointer select-none hover:text-foreground" onClick={() => toggleSort("balance")}>Balance (₹){sortArrow("balance")}</th>
+                      <th className="p-3 font-semibold cursor-pointer select-none hover:text-foreground" onClick={() => toggleSort("status")}>Status{sortArrow("status")}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border-custom/40">
-                    {filteredParties.length === 0 && (
+                    {sortedParties.length === 0 && (
                       <tr>
                         <td colSpan={4} className="p-8">
                           <EmptyState
@@ -2027,7 +2051,7 @@ export default function FinancePage() {
                         </td>
                       </tr>
                     )}
-                    {filteredParties.map(p => (
+                    {sortedParties.map(p => (
                       <tr key={String(p.id)} className="hover:bg-elevated/40 transition-all cursor-pointer" title="See this party's bills and payments" onClick={() => setStatementParty(p)}>
                         <td className="p-3">
                           <div className="flex items-center gap-3">
