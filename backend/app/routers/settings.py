@@ -1272,3 +1272,14 @@ def update_company_terms(company_id: uuid.UUID, payload: CompanyTermsUpdate, db:
     db.commit()
     db.refresh(row)
     return row
+
+
+@router.get("/terms-templates")
+def get_terms_templates(doc_type: Optional[str] = None, current_user: User = Depends(get_current_user)):
+    """Built-in T&C template library. Returns every doc type's templates, or
+    just one doc_type's when the query param is given. Static content (no
+    company data), so any signed-in user may read it to pre-fill a terms box."""
+    from app.pdf_terms_templates import all_templates, list_templates
+    if doc_type:
+        return {"doc_type": doc_type, "templates": list_templates(doc_type)}
+    return all_templates()

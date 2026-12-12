@@ -469,6 +469,8 @@ export default function CompanySettingsPage() {
   });
   const [termsLoaded, setTermsLoaded] = useState(false);
   const [termsStatus, setTermsStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  // Built-in T&C template library, keyed by doc_type (invoice/quotation/subcon/boq/purchase_order).
+  const [termsTemplates, setTermsTemplates] = useState<Record<string, { id: string; name: string; body: string }[]>>({});
   const loadTerms = useCallback(() => {
     if (!company_id) return;
     fetch(`${apiHost}/apis/v3/settings/company-terms/${company_id}`, { headers: authHeaders() })
@@ -484,6 +486,10 @@ export default function CompanySettingsPage() {
         setTermsLoaded(true);
       })
       .catch(() => setTermsLoaded(true));
+    fetch(`${apiHost}/apis/v3/settings/terms-templates`, { headers: authHeaders() })
+      .then((r) => r.json())
+      .then((d) => { if (d && typeof d === "object") setTermsTemplates(d); })
+      .catch(() => {});
   }, [company_id, apiHost]);
   const saveTerms = async () => {
     setTermsStatus("saving");
@@ -2338,13 +2344,35 @@ export default function CompanySettingsPage() {
                     <CardSkeleton />
                   ) : (
                     <div className="space-y-5">
-                      {TERMS_FIELDS.map((f) => (
+                      {TERMS_FIELDS.map((f) => {
+                        const docType = f.key.replace(/_terms$/, "");
+                        const tpls = termsTemplates[docType] || [];
+                        return (
                         <div key={f.key} className="bg-card border border-border-custom rounded-lg p-5 space-y-2">
-                          <label className="text-[10px] uppercase tracking-wider text-muted font-bold">{f.label}</label>
+                          <div className="flex items-center justify-between gap-3">
+                            <label className="text-[10px] uppercase tracking-wider text-muted font-bold">{f.label}</label>
+                            {tpls.length > 0 && (
+                              <select
+                                value=""
+                                onChange={(e) => {
+                                  const tpl = tpls.find((x) => x.id === e.target.value);
+                                  if (!tpl) return;
+                                  const cur = terms[f.key] || "";
+                                  if (cur.trim() && !window.confirm(`Replace the current ${f.label} with the "${tpl.name}" template? You can edit it afterwards.`)) return;
+                                  setTerms((t) => ({ ...t, [f.key]: tpl.body }));
+                                }}
+                                className="bg-elevated border border-border-custom focus:border-primary rounded-md px-3 py-1.5 text-[11px] text-foreground outline-none">
+                                <option value="">Insert a template…</option>
+                                {tpls.map((x) => (<option key={x.id} value={x.id}>{x.name}</option>))}
+                              </select>
+                            )}
+                          </div>
                           <textarea value={terms[f.key]} onChange={(e) => setTerms((t) => ({ ...t, [f.key]: e.target.value }))} rows={5}
                             className="w-full bg-elevated border border-border-custom focus:border-primary rounded-md px-4 py-2.5 text-xs text-foreground outline-none resize-y font-sans" />
+                          <p className="text-[10px] text-muted">Pick a template to fill this box, then edit the wording before saving.</p>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
 
