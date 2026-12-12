@@ -2031,7 +2031,10 @@ export default function ProcurementPage() {
               })()}
 
               <div className="space-y-1 border-t border-border-custom pt-3">
-                <label className="text-muted font-bold">Terms &amp; Conditions</label>
+                <div className="flex items-center justify-between">
+                  <label className="text-muted font-bold">Terms &amp; Conditions</label>
+                  <a href={`/c/${companyId}/settings?tab=docfields&doc=terms`} target="_blank" rel="noopener noreferrer" className="text-xs text-primary hover:underline">Edit default template</a>
+                </div>
                 <textarea value={newPOTerms} onChange={(e) => setNewPOTerms(e.target.value)}
                   placeholder="Pre-filled from company Purchase Order Terms; edit as needed" rows={3}
                   className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground" />

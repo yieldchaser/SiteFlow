@@ -408,7 +408,11 @@ export default function CompanySettingsPage() {
   };
 
   // ─── Document & Fields (PDF Template / Terms / Number Format / Custom Fields) ─
-  const [docTab, setDocTab] = useState<"pdf" | "terms" | "number" | "custom">("pdf");
+  const [docTab, setDocTab] = useState<"pdf" | "terms" | "number" | "custom">(() => {
+    if (typeof window === "undefined") return "pdf";
+    const d = new URLSearchParams(window.location.search).get("doc");
+    return d === "terms" || d === "number" || d === "custom" ? d : "pdf";
+  });
 
   // PDF Template settings
   const [pdfStatus, setPdfStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
