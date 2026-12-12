@@ -337,6 +337,7 @@ export default function CRMPage() {
     items: [{ ...emptyQItem }] as QItem[],
   };
   const [qForm, setQForm] = useState({ ...emptyQ });
+  const [qTemplates, setQTemplates] = useState<{ id: string; name: string; body: string }[]>([]);
 
   // filters
   const [search, setSearch] = useState("");
@@ -423,6 +424,7 @@ export default function CRMPage() {
         jget(`/finance/accounts/${companyId}`).catch(() => []),
         jget(`/planning/projects?company_id=${companyId}`).catch(() => []),
       ]);
+      jget(`/settings/terms-templates?doc_type=quotation`).then((d) => { if (d && Array.isArray(d.templates)) setQTemplates(d.templates); }).catch(() => {});
       setLeads(ld);
       setTeam(tm);
       setSources(src);
@@ -1328,6 +1330,18 @@ export default function CRMPage() {
               <button className={btnGhost + " mt-2"} onClick={qAddItem}>+ Add Item</button>
 
               <Field label="Terms">
+                {qTemplates.length > 0 && (
+                  <select value="" onChange={(e) => {
+                      const tpl = qTemplates.find((x) => x.id === e.target.value);
+                      if (!tpl) return;
+                      if ((qForm.terms || "").trim() && !window.confirm(`Replace the current terms with the "${tpl.name}" template? You can edit it after.`)) return;
+                      qSet({ terms: tpl.body });
+                    }}
+                    className={inputCls + " mb-1"}>
+                    <option value="">Insert template…</option>
+                    {qTemplates.map((x) => (<option key={x.id} value={x.id}>{x.name}</option>))}
+                  </select>
+                )}
                 <textarea className={inputCls} rows={2} value={qForm.terms} onChange={(e) => qSet({ terms: e.target.value })} />
               </Field>
 

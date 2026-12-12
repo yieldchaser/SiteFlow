@@ -365,6 +365,11 @@ export default function ProcurementPage() {
           const d = await r.json();
           setPoDefaultTerms(d.purchase_order_terms || "");
         }
+        const rt = await fetch(`${getApiHost()}/apis/v3/settings/terms-templates?doc_type=purchase_order`, { headers: authHeaders() });
+        if (rt.ok) {
+          const dt = await rt.json();
+          if (Array.isArray(dt.templates)) setPoTemplates(dt.templates);
+        }
       } catch {
         /* ignore: terms are optional */
       }
@@ -409,6 +414,7 @@ export default function ProcurementPage() {
   // the two, caps quantities at what was approved and marks the indent ordered.
   const [poIndent, setPoIndent] = useState<Indent | null>(null);
   const [poDefaultTerms, setPoDefaultTerms] = useState("");
+  const [poTemplates, setPoTemplates] = useState<{ id: string; name: string; body: string }[]>([]);
 
   useEffect(() => {
     if (showPOModal && !newPOTerms) setNewPOTerms(poDefaultTerms);
@@ -2031,9 +2037,23 @@ export default function ProcurementPage() {
               })()}
 
               <div className="space-y-1 border-t border-border-custom pt-3">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <label className="text-muted font-bold">Terms &amp; Conditions</label>
-                  <a href={`/c/${companyId}/settings?tab=docfields&doc=terms`} target="_blank" rel="noopener noreferrer" className="text-xs text-primary hover:underline">Edit default template</a>
+                  <div className="flex items-center gap-2">
+                    {poTemplates.length > 0 && (
+                      <select value="" onChange={(e) => {
+                          const tpl = poTemplates.find((x) => x.id === e.target.value);
+                          if (!tpl) return;
+                          if (newPOTerms.trim() && !window.confirm(`Replace the current terms with the "${tpl.name}" template? You can edit it after.`)) return;
+                          setNewPOTerms(tpl.body);
+                        }}
+                        className="bg-input border border-border-custom rounded-md px-2 py-1 text-[11px] text-foreground outline-none">
+                        <option value="">Insert template…</option>
+                        {poTemplates.map((x) => (<option key={x.id} value={x.id}>{x.name}</option>))}
+                      </select>
+                    )}
+                    <a href={`/c/${companyId}/settings?tab=docfields&doc=terms`} target="_blank" rel="noopener noreferrer" className="text-xs text-primary hover:underline">Edit default</a>
+                  </div>
                 </div>
                 <textarea value={newPOTerms} onChange={(e) => setNewPOTerms(e.target.value)}
                   placeholder="Pre-filled from company Purchase Order Terms; edit as needed" rows={3}

@@ -758,17 +758,17 @@ def generate_document_pdf(
                 ops += _image_draw_ops(name, spec, x, 58, w, h)
             # Authorised Signatory block, bottom-right. Printed on every one of
             # these documents even without an uploaded signature image, since a
-            # PO / tax invoice is not complete without a signatory line. When a
-            # default signature carries a label (signatory name / designation),
-            # it prints just under the image, above "Authorised Signatory".
+            # PO / tax invoice is not complete without a signatory line. Layout
+            # bottom-up: "Authorised Signatory" sits at y=48 (above the y=42
+            # footer rule); the signature image occupies y 58..128; the name/
+            # designation label and "For <Company>" stack above the image so
+            # nothing overlaps the footer rule or the image.
             sig_label = (branding or {}).get("signature_label")
             if company_name:
                 text(RIGHT, 160, f"For {company_name}", "F2", 9, align="right")
             if sig_label:
-                text(RIGHT, 50, str(sig_label), "F2", 8.5, align="right")
-                text(RIGHT, 40, "Authorised Signatory", "F1", 7.5, gray=0.35, align="right")
-            else:
-                text(RIGHT, 48, "Authorised Signatory", "F1", 8.5, gray=0.3, align="right")
+                text(RIGHT, 148, str(sig_label), "F1", 8, gray=0.3, align="right")
+            text(RIGHT, 48, "Authorised Signatory", "F1", 8.5, gray=0.3, align="right")
 
     pdf = bytearray(b"%PDF-1.4\n")
     objects = []

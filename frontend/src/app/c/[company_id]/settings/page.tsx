@@ -1464,7 +1464,7 @@ export default function CompanySettingsPage() {
                         {signatures.map((s) => (
                           <div key={s.id} className={`border rounded-lg p-3 flex flex-col items-center gap-2 ${s.is_default ? "border-primary bg-primary/5" : "border-border-custom"}`}>
                             <div className="h-20 w-full flex items-center justify-center rounded-md bg-elevated overflow-hidden">
-                              <AuthImage src={`${apiHost}/apis/v3${s.url}?v=${s.id}`} alt={s.label || s.filename} className="max-h-20 max-w-full object-contain" fallback={<span className="text-[10px] text-muted">Signature</span>} />
+                              <AuthImage src={`${apiHost}${s.url}?v=${s.id}`} alt={s.label || s.filename} className="max-h-20 max-w-full object-contain" fallback={<span className="text-[10px] text-muted">Signature</span>} />
                             </div>
                             <div className="text-[11px] text-foreground font-bold text-center truncate w-full" title={s.label || s.filename}>{s.label || s.filename}</div>
                             <div className="flex items-center gap-2">
