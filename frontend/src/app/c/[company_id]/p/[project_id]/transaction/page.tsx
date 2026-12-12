@@ -125,7 +125,7 @@ type PRequest = {
   request_type: string;
   created_at: string;
 };
-type Member = { company_team_id: string; user_id: string | null; name: string; role: string | null; party_type?: string | null };
+type Member = { company_team_id: string; user_id: string | null; name: string; role: string | null; party_type?: string | null; gstin?: string | null; billing_address?: string | null };
 type CostCode = { id: string; code: string; name: string };
 type FinanceTxnRow = {
   id: string;
@@ -647,6 +647,24 @@ function NewTransactionModal({
   const [gstPct, setGstPct] = useState("18");
   const [preTax, setPreTax] = useState(false);
   const [shipTo, setShipTo] = useState("");
+  // Site address, used to prefill Ship To on a client bill (delivery goes to the site).
+  const [siteAddress, setSiteAddress] = useState("");
+  useEffect(() => {
+    let alive = true;
+    fetch(getApi(`/projects/${projectId}`), { headers: authHeaders() })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((p) => {
+        if (!alive || !p) return;
+        const line = [p.address, p.city, p.state].filter((x: unknown) => typeof x === "string" && x.trim()).join(", ");
+        setSiteAddress(line);
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [projectId]);
+  const [shipToTouched, setShipToTouched] = useState(false);
+  useEffect(() => {
+    if (isClientBill && !shipToTouched && siteAddress) setShipTo(siteAddress);
+  }, [isClientBill, shipToTouched, siteAddress]);
 
   // Debit / Credit note fields
   const [billId, setBillId] = useState("");
@@ -943,6 +961,20 @@ function NewTransactionModal({
           )}
         </div>
 
+        {cfg.endpoint === "bill" && isClientBill && selectedMember && (
+          <div className="col-span-2 rounded-md border border-border-custom bg-background px-3 py-2 text-sm text-foreground">
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-muted">Bill To</div>
+            <div className="font-medium">{selectedMember.name}</div>
+            <div className="text-xs text-muted">GSTIN: {selectedMember.gstin || "not added"}</div>
+            <div className="text-xs text-muted whitespace-pre-line">{selectedMember.billing_address || "No address added"}</div>
+            {(!selectedMember.billing_address || !selectedMember.gstin) && (
+              <div className="mt-1 text-[11px] text-muted">
+                The client&apos;s {!selectedMember.billing_address && !selectedMember.gstin ? "address and GSTIN are" : !selectedMember.billing_address ? "address is" : "GSTIN is"} missing. Add {!selectedMember.billing_address && !selectedMember.gstin ? "them" : "it"} on the client&apos;s Party record in the Library so it prints on the invoice.
+              </div>
+            )}
+          </div>
+        )}
+
         {cfg.key === "material_transfer" && (
           <div className="col-span-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground">
             This records a bill only and does not move any stock. To send material to another site, use Transfer on this site&apos;s Material tab.{" "}
@@ -1235,7 +1267,7 @@ function NewTransactionModal({
           <Lbl>{addressingLabel}</Lbl>
           <input
             value={shipTo}
-            onChange={(e) => setShipTo(e.target.value)}
+            onChange={(e) => { setShipToTouched(true); setShipTo(e.target.value); }}
             placeholder={addressingPlaceholder}
             className="w-full rounded-md border border-border-custom bg-background px-3 py-2 text-sm text-foreground"
           />

@@ -691,10 +691,14 @@ def list_project_members(project_id: uuid.UUID, search: Optional[str] = None, db
             role_name = role.role_name if role else None
         name = user.name if user else None
         party_type = None
+        party_gstin = None
+        party_address = None
         if m.library_party_id:
             party = db.query(models.LibraryParty).filter(models.LibraryParty.id == m.library_party_id).first()
             if party:
                 party_type = party.party_type
+                party_gstin = party.tax_no
+                party_address = party.address
                 if not name:
                     name = party.name
         if search and search.lower() not in (name or "").lower() and search.lower() not in (role_name or "").lower():
@@ -709,6 +713,10 @@ def list_project_members(project_id: uuid.UUID, search: Optional[str] = None, db
             # Bank / Cash), null for staff members. Lets the Transaction screen
             # offer only the right parties per bill type.
             "party_type": party_type,
+            # Registered GSTIN and billing address from the Library party, for
+            # the Bill-To block on a client bill. Null for staff members.
+            "gstin": party_gstin,
+            "billing_address": party_address,
             "priority_type": m.priority_type,
         })
     return result
