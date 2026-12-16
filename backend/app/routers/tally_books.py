@@ -85,7 +85,18 @@ async def import_books(
                 cur.updated_at = datetime.utcnow()
                 updated += 1
         db.commit()
-        return {"kind": kind, "source": src, "ledgers": len(rows), "created": created, "updated": updated}
+        # The same export also carries retention, deposit and FDR ledgers:
+        # keep the Retention & Deposits register in step with it.
+        held_created = held_updated = 0
+        try:
+            from app.routers.tally import apply_held_balances
+            from app.tally_import import parse_held_balances
+            hc, hu, _, _ = apply_held_balances(db, company_id, src, parse_held_balances(text), False)
+            held_created, held_updated = hc, hu
+        except Exception:
+            db.rollback()
+        return {"kind": kind, "source": src, "ledgers": len(rows), "created": created, "updated": updated,
+                "retention_created": held_created, "retention_updated": held_updated}
 
     vouchers = parse_book_vouchers(text)
     del text

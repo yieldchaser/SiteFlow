@@ -50,7 +50,7 @@ def _company(make_tenant, auth_headers):
 
 def _up(client, hdr, comp, kind, body):
     return client.post("/apis/v3/tally/books/import", headers=hdr,
-                       data={"company_id": str(comp.id), "source": "Vidson Mumbai", "kind": kind, "period_start": "2026-04-01"},
+                       data={"company_id": str(comp.id), "source": "Tally - Mumbai", "kind": kind, "period_start": "2026-04-01"},
                        files={"file": (f"{kind}.xml", io.BytesIO(body.encode()), "text/xml")})
 
 
@@ -81,17 +81,17 @@ def test_import_is_idempotent_and_ledger_reconciles(client, db, make_tenant, aut
 
     # Statement from the period start: opening 9440 (Tally's), paid -> 0 = Tally closing.
     led = client.get("/apis/v3/tally/books/ledger", headers=hdr,
-                     params={"company_id": str(comp.id), "source": "Vidson Mumbai", "name": "3m Inspection & Testing"}).json()
+                     params={"company_id": str(comp.id), "source": "Tally - Mumbai", "name": "3m Inspection & Testing"}).json()
     assert led["opening_balance"] == 9440.0
     assert led["lines"][-1]["balance"] == led["closing_balance"] == 0.0
     # From an earlier date the opening is walked back: before the 31 Mar bill it was 0.
     led = client.get("/apis/v3/tally/books/ledger", headers=hdr,
-                     params={"company_id": str(comp.id), "source": "Vidson Mumbai", "name": "3m Inspection & Testing",
+                     params={"company_id": str(comp.id), "source": "Tally - Mumbai", "name": "3m Inspection & Testing",
                              "date_from": "2026-03-01"}).json()
     assert led["opening_balance"] == 0.0 and [l["balance"] for l in led["lines"]] == [9440.0, 0.0]
 
     day = client.get("/apis/v3/tally/books/daybook", headers=hdr,
-                     params={"company_id": str(comp.id), "source": "Vidson Mumbai", "q": "paid 3m"})
+                     params={"company_id": str(comp.id), "source": "Tally - Mumbai", "q": "paid 3m"})
     assert day.headers["X-Total-Count"] == "1" and day.json()[0]["voucher_number"] == "157"
     assert day.json()[0]["amount"] == 9440.0
 
@@ -100,5 +100,20 @@ def test_books_are_tenant_scoped(client, db, make_tenant, auth_headers):
     comp, hdr = _company(make_tenant, auth_headers)
     other, ohdr = _company(make_tenant, auth_headers)
     _up(client, hdr, comp, "ledgers", _MASTERS)
-    r = client.get(f"/apis/v3/tally/books/ledgers?company_id={comp.id}&source=Vidson%20Mumbai", headers=ohdr)
+    r = client.get(f"/apis/v3/tally/books/ledgers?company_id={comp.id}&source=Tally%20-%20Mumbai", headers=ohdr)
     assert r.status_code in (403, 404)
+
+
+def test_ledger_import_refreshes_retention_and_fdr(client, db, make_tenant, auth_headers):
+    comp, hdr = _company(make_tenant, auth_headers)
+    masters = _MASTERS.replace("</ENVELOPE>", (
+        '<GROUP NAME="Deposits (Asset)"><PARENT>Current Assets</PARENT></GROUP>'
+        '<LEDGER NAME="FDR with BOB - 33950300018448"><PARENT>Deposits (Asset)</PARENT><OPENINGBALANCE>-5000000.00</OPENINGBALANCE><CLOSINGBALANCE>-5000000.00</CLOSINGBALANCE></LEDGER>'
+        "</ENVELOPE>"))
+    r = _up(client, hdr, comp, "ledgers", masters)
+    assert r.status_code == 200, r.text
+    assert r.json()["retention_created"] == 1
+    rows = db.query(models.RetentionDepositBalance).filter_by(company_id=comp.id).all()
+    assert [(x.kind, float(x.amount), x.source) for x in rows] == [("fixed_deposit", 5000000.0, "Tally - Mumbai")]
+    # Again: nothing new.
+    assert _up(client, hdr, comp, "ledgers", masters).json()["retention_created"] == 0

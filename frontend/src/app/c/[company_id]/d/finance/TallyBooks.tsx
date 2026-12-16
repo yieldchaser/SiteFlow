@@ -60,11 +60,12 @@ export default function TallyBooks({ companyId }: { companyId: string }) {
   const openLedger = (name: string) => { setLedgerName(name); setView("ledger"); };
 
   // Which Tally company a file belongs to: typed in the box, or read off the
-  // file name ("01 - Mumbai - vouchers part 1 of 6.xml" -> "Vidson Mumbai").
+  // file name ("01 - Mumbai - vouchers part 1 of 6.xml" -> "Tally - Mumbai",
+  // the same label the Retention & Deposits register uses).
   const sourceFor = (f: File, typed: string) => {
     if (typed.trim()) return typed.trim();
     const n = f.name.toLowerCase();
-    for (const [key, label] of [["mum", "Vidson Mumbai"], ["goa", "Vidson Goa"], ["guj", "Vidson Gujarat"]] as const) {
+    for (const [key, label] of [["mum", "Tally - Mumbai"], ["goa", "Tally - Goa"], ["guj", "Tally - Gujarat"]] as const) {
       if (n.includes(key)) return label;
     }
     return "";
@@ -100,7 +101,7 @@ export default function TallyBooks({ companyId }: { companyId: string }) {
           } else {
             const res = await r.json();
             msg = res.kind === "ledgers"
-              ? `${src}: ${res.ledgers} ledgers (${res.created} new, ${res.updated} updated)`
+              ? `${src}: ${res.ledgers} ledgers (${res.created} new, ${res.updated} updated)${res.retention_created || res.retention_updated ? `; retention/deposits/FDR: ${res.retention_created} new, ${res.retention_updated} updated` : ""}`
               : `${src}: ${res.vouchers} vouchers (${res.created} new, ${res.replaced} refreshed)`;
           }
         } catch {

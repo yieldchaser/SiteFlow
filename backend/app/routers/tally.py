@@ -1431,6 +1431,41 @@ async def import_tally_masters(
     }
 
 
+def apply_held_balances(db: Session, company_id, src: str, rows, dry_run: bool):
+    """Set each retention/deposit/FDR ledger's amount from Tally (idempotent),
+    keeping whatever was already marked as received back or paid out."""
+    from app.models import RetentionDepositBalance
+    existing = {
+        r.ledger_name: r for r in db.query(RetentionDepositBalance).filter(
+            RetentionDepositBalance.company_id == company_id,
+            RetentionDepositBalance.source == src,
+        ).all()
+    }
+    created = updated = unchanged = 0
+    preview = []
+    for row in rows:
+        cur = existing.get(row.name)
+        action = "create" if cur is None else ("unchanged" if round(float(cur.amount), 2) == row.amount and cur.kind == row.kind else "update")
+        preview.append({"ledger_name": row.name, "party_name": row.party_name, "kind": row.kind, "amount": row.amount, "action": action})
+        if action == "create":
+            created += 1
+            if not dry_run:
+                db.add(RetentionDepositBalance(
+                    company_id=company_id, kind=row.kind, ledger_name=row.name, party_name=row.party_name,
+                    amount=row.amount, settled_amount=0, source=src,
+                ))
+        elif action == "update":
+            updated += 1
+            if not dry_run:
+                cur.amount = row.amount
+                cur.kind = row.kind
+        else:
+            unchanged += 1
+    if not dry_run:
+        db.commit()
+    return created, updated, unchanged, preview
+
+
 @router.post("/import-retention")
 async def import_tally_retention(
     company_id: uuid.UUID = Form(...),
@@ -1457,34 +1492,7 @@ async def import_tally_retention(
     text = raw.decode("utf-16", errors="replace") if b"\x00" in raw[:4] else raw.decode("utf-8", errors="replace")
     rows = parse_held_balances(text)
     src = source.strip()
-    existing = {
-        r.ledger_name: r for r in db.query(RetentionDepositBalance).filter(
-            RetentionDepositBalance.company_id == company_id,
-            RetentionDepositBalance.source == src,
-        ).all()
-    }
-    created = updated = unchanged = 0
-    preview = []
-    for row in rows:
-        cur = existing.get(row.name)
-        action = "create" if cur is None else ("unchanged" if round(float(cur.amount), 2) == row.amount else "update")
-        preview.append({"ledger_name": row.name, "party_name": row.party_name, "kind": row.kind, "amount": row.amount, "action": action})
-        if action == "create":
-            created += 1
-            if not dry_run:
-                db.add(RetentionDepositBalance(
-                    company_id=company_id, kind=row.kind, ledger_name=row.name, party_name=row.party_name,
-                    amount=row.amount, settled_amount=0, source=src,
-                ))
-        elif action == "update":
-            updated += 1
-            if not dry_run:
-                cur.amount = row.amount
-                cur.kind = row.kind
-        else:
-            unchanged += 1
-    if not dry_run:
-        db.commit()
+    created, updated, unchanged, preview = apply_held_balances(db, company_id, src, rows, dry_run)
     totals: dict = {}
     for row in rows:
         totals[row.kind] = round(totals.get(row.kind, 0) + row.amount, 2)
