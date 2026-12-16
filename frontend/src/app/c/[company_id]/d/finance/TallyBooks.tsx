@@ -392,6 +392,7 @@ function DayBook({ companyId, source, types, onOpen }: { companyId: string; sour
 
 function LedgerStatement({ companyId, source, name, onPick }: { companyId: string; source: string; name: string; onPick: (n: string) => void }) {
   const [all, setAll] = useState<string[]>([]);
+  const [rows, setRows] = useState<Ledger[]>([]);
   const [pick, setPick] = useState(name);
   const [from, setFrom] = useState(fyStart());
   const [to, setTo] = useState("");
@@ -404,7 +405,7 @@ function LedgerStatement({ companyId, source, name, onPick }: { companyId: strin
   useEffect(() => { setPick(name); }, [name]);
   useEffect(() => {
     fetch(`${getApiHost()}/apis/v3/tally/books/ledgers?company_id=${companyId}&source=${encodeURIComponent(source)}`, { headers: authHeaders() })
-      .then((r) => (r.ok ? r.json() : [])).then((ls: Ledger[]) => setAll(ls.map((l) => l.name).sort((a, b) => a.localeCompare(b)))).catch(() => setAll([]));
+      .then((r) => (r.ok ? r.json() : [])).then((ls: Ledger[]) => { setRows([...ls].sort((a, b) => Math.abs(b.closing_balance) - Math.abs(a.closing_balance))); setAll(ls.map((l) => l.name).sort((a, b) => a.localeCompare(b))); }).catch(() => { setAll([]); setRows([]); });
   }, [companyId, source]);
   useEffect(() => { setOffset(0); }, [name, from, to, source]);
   useEffect(() => {
@@ -433,7 +434,32 @@ function LedgerStatement({ companyId, source, name, onPick }: { companyId: strin
         <label className="text-[10px] text-muted font-semibold">From<input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="block mt-0.5 px-2 py-1 rounded-md border border-border-custom bg-background text-xs text-foreground" /></label>
         <label className="text-[10px] text-muted font-semibold">To<input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="block mt-0.5 px-2 py-1 rounded-md border border-border-custom bg-background text-xs text-foreground" /></label>
       </div>
-      {!name && <p className="text-xs text-muted p-4 bg-card border border-border-custom rounded-lg">Pick a ledger above, or click any ledger name in the Trial Balance or Day Book.</p>}
+      {!name && (() => {
+        const q = pick.trim().toLowerCase();
+        const shown = rows.filter((l) => !q || l.name.toLowerCase().includes(q) || (l.parent || "").toLowerCase().includes(q) || (l.gstin || "").toLowerCase().includes(q));
+        return (
+          <div className="bg-card border border-border-custom rounded-lg overflow-hidden">
+            <p className="px-4 py-2 text-[11px] text-muted border-b border-border-custom">
+              Click a ledger to see every entry with a running balance. {shown.length.toLocaleString("en-IN")} ledgers{q ? " match" : ", biggest balance first"}; type above to narrow down.
+            </p>
+            <div className="max-h-[60vh] overflow-y-auto">
+              <table className="w-full text-xs">
+                <tbody>
+                  {shown.slice(0, 300).map((l) => (
+                    <tr key={l.name} className="border-b border-border-custom/40 hover:bg-background cursor-pointer" onClick={() => { setPick(l.name); onPick(l.name); }}>
+                      <td className="px-4 py-1.5 text-primary font-semibold">{l.name}</td>
+                      <td className="px-4 py-1.5 text-muted">{l.parent || l.primary_group}</td>
+                      <td className="px-4 py-1.5 text-right font-semibold text-foreground whitespace-nowrap">{drcr(l.closing_balance)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {shown.length > 300 && <p className="px-4 py-2 text-[11px] text-muted">Showing the first 300. Type a name to find the rest.</p>}
+              {shown.length === 0 && <p className="px-4 py-3 text-xs text-muted">No ledger matches &quot;{pick}&quot;.</p>}
+            </div>
+          </div>
+        );
+      })()}
       {err && <div className="p-3 text-xs rounded-lg bg-danger/10 border border-danger/20 text-danger">{err}</div>}
       {name && loading && <Skeleton className="h-64 w-full" />}
       {name && !loading && data && (
