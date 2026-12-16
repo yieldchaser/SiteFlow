@@ -3,6 +3,7 @@ import Badge, { type BadgeTone } from "@/components/ui/Badge";
 import {  getApiHost , readErrorDetail, detailToMessage} from "@/lib/api";
 import { getApi, authHeaders, resolveCompanyId, formatDate, formatLabel, todayLocalISO, toLocalISODate, downloadWithAuth } from "@/lib/siteflow";
 
+import { usePermissions } from "@/context/PermissionsContext";
 import React, { useState, useEffect } from "react";
 import { useParams } from "next/navigation";
 import { useProject } from "@/context/ProjectContext";
@@ -312,6 +313,13 @@ export default function HRPayrollPage() {
   const [allSites, setAllSites] = useState(true);
 
   const [tab, setTab] = useState<"employees" | "attendance" | "timesheets" | "payroll" | "leaves" | "holidays">("employees");
+  const { can } = usePermissions();
+  const canApproveLeave = can("payroll:edit");
+  // /d/hr?tab=leaves opens straight on Leaves (linked from Home).
+  useEffect(() => {
+    const t = new URLSearchParams(window.location.search).get("tab");
+    if (t === "leaves" || t === "attendance" || t === "holidays" || t === "payroll" || t === "timesheets") setTab(t);
+  }, []);
   const [employees, setEmployees] = useState<Employee[]>([]);
   // Payroll caps employer PF at this basic (company payroll settings).
   const [pfCeiling, setPfCeiling] = useState(15000);
@@ -739,6 +747,17 @@ export default function HRPayrollPage() {
       console.error("Failed to fetch leave balances", e);
     } finally {
       setLeaveBalLoading(false);
+    }
+  };
+
+  const handleWithdrawLeave = async (leaveId: string) => {
+    if (!confirm("Withdraw this leave request?")) return;
+    try {
+      const res = await fetch(`${getApiHost()}/apis/v3/hr/leaves/${leaveId}/withdraw`, { method: "POST", headers: authHeaders() });
+      if (res.ok) { fetchLeaves(); fetchLeaveBalances(); }
+      else alert((await readErrorDetail(res)) || "Could not withdraw this request.");
+    } catch {
+      alert("Could not withdraw this request. Please try again.");
     }
   };
 
@@ -2058,8 +2077,22 @@ export default function HRPayrollPage() {
               <div className="flex justify-between items-center mb-4">
                 <div>
                   <h2 className="text-xs font-bold text-muted uppercase tracking-wider">Employee Leave Requests & Balances</h2>
-                  <p className="text-[10px] text-muted mt-0.5">Submit, review and approve casual/sick/earned leave requests for the site personnel.</p>
                 </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {[
+                  { n: "1", t: "Who applies", d: "The employee, or their site engineer / site manager on their behalf. Press + Apply Leave, pick the person, the dates and the type of leave." },
+                  { n: "2", t: "Who approves", d: canApproveLeave ? "You can approve. Pending requests show Approve and Reject below, and on the Home page under Leave Manager." : "HR or an admin with payroll rights approves it. Until then it shows as Pending, and you can withdraw it." },
+                  { n: "3", t: "What happens next", d: "Approved leave is marked as Paid Leave in attendance for those days and comes off the person's yearly balance. Leave beyond the balance cannot be approved; apply for the extra days as unpaid." },
+                ].map((s) => (
+                  <div key={s.n} className="bg-card border border-border-custom rounded-md p-3">
+                    <div className="flex items-center gap-2">
+                      <span className="h-5 w-5 rounded-full bg-primary/15 text-primary text-[10px] font-bold flex items-center justify-center">{s.n}</span>
+                      <span className="text-xs font-bold text-foreground">{s.t}</span>
+                    </div>
+                    <p className="text-[11px] text-muted mt-1.5 leading-relaxed">{s.d}</p>
+                  </div>
+                ))}
               </div>
 
               {/* Leave Balances Grid */}
@@ -2159,7 +2192,9 @@ export default function HRPayrollPage() {
                         </td>
                         <td className="px-4 py-3 text-right">
                           {leave.status === "Pending" && (
-                            <div className="flex gap-2 justify-end">
+                            <div className="flex gap-2 justify-end items-center">
+                              {!canApproveLeave && <span className="text-[10px] text-muted">Waiting for HR / admin</span>}
+                              {canApproveLeave && <>
                               <button onClick={() => handleUpdateLeaveStatus(leave.id, "Approved")}
                                 className="px-2.5 py-1 bg-success/10 hover:bg-success/10 border border-success/20 text-success rounded text-[10px] font-bold transition-all">
                                 Approve
@@ -2167,6 +2202,11 @@ export default function HRPayrollPage() {
                               <button onClick={() => handleUpdateLeaveStatus(leave.id, "Rejected")}
                                 className="px-2.5 py-1 bg-danger/10 hover:bg-danger/10 border border-danger/20 text-danger rounded text-[10px] font-bold transition-all">
                                 Reject
+                              </button>
+                              </>}
+                              <button onClick={() => handleWithdrawLeave(leave.id)}
+                                className="px-2.5 py-1 bg-elevated border border-border-custom text-muted hover:text-foreground rounded text-[10px] font-bold transition-all cursor-pointer">
+                                Withdraw
                               </button>
                             </div>
                           )}

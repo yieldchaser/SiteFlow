@@ -15,7 +15,7 @@ from app.models import (
     BankAccount,
 )
 from app.tally_xml import build_tally_envelope
-from app.tally_import import parse_masters
+from app.tally_import import parse_masters, parse_held_balances
 from pydantic import BaseModel
 from app.constants import (
     REVENUE_INVOICE_TYPES,
@@ -1429,3 +1429,63 @@ async def import_tally_masters(
                  else ("Imported. Upsert mode set each party/bank to its combined balance; re-running the same file changes nothing." if upsert
                        else "Imported. Re-running skips anything already present.")),
     }
+
+
+@router.post("/import-retention")
+async def import_tally_retention(
+    company_id: uuid.UUID = Form(...),
+    source: str = Form(..., min_length=1, max_length=100),
+    dry_run: bool = Form(True),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Bring retention money and deposit balances in from a Tally ledger export.
+
+    Reads ledgers under Retention Money Receivable, Security Deposit Payable
+    and Deposits (Asset). `source` names the Tally company (e.g. "Tally -
+    Vidson Mumbai") so the same ledger name in two companies stays two rows.
+    Re-running SETS each ledger's amount (idempotent) and keeps what was
+    already marked as received or paid. dry_run=true previews, writes nothing.
+    """
+    from app.models import RetentionDepositBalance
+    get_company_membership(db, current_user, company_id)
+    require_permission(db, current_user, company_id, "finance:edit")
+    raw = await file.read()
+    if len(raw) > 64 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="That file is too large. Export just the ledger masters from Tally and try again.")
+    text = raw.decode("utf-16", errors="replace") if b"\x00" in raw[:4] else raw.decode("utf-8", errors="replace")
+    rows = parse_held_balances(text)
+    src = source.strip()
+    existing = {
+        r.ledger_name: r for r in db.query(RetentionDepositBalance).filter(
+            RetentionDepositBalance.company_id == company_id,
+            RetentionDepositBalance.source == src,
+        ).all()
+    }
+    created = updated = unchanged = 0
+    preview = []
+    for row in rows:
+        cur = existing.get(row.name)
+        action = "create" if cur is None else ("unchanged" if round(float(cur.amount), 2) == row.amount else "update")
+        preview.append({"ledger_name": row.name, "party_name": row.party_name, "kind": row.kind, "amount": row.amount, "action": action})
+        if action == "create":
+            created += 1
+            if not dry_run:
+                db.add(RetentionDepositBalance(
+                    company_id=company_id, kind=row.kind, ledger_name=row.name, party_name=row.party_name,
+                    amount=row.amount, settled_amount=0, source=src,
+                ))
+        elif action == "update":
+            updated += 1
+            if not dry_run:
+                cur.amount = row.amount
+                cur.kind = row.kind
+        else:
+            unchanged += 1
+    if not dry_run:
+        db.commit()
+    totals: dict = {}
+    for row in rows:
+        totals[row.kind] = round(totals.get(row.kind, 0) + row.amount, 2)
+    return {"dry_run": dry_run, "source": src, "created": created, "updated": updated, "unchanged": unchanged, "totals": totals, "rows": preview}

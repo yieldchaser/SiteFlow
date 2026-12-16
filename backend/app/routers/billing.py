@@ -2423,3 +2423,111 @@ def delete_subcontractor(team_id: UUID, db: Session = Depends(get_db), current_u
     db.delete(team)
     db.commit()
     return {"success": True}
+
+
+# ── Retention money & deposits register (company-wide) ─────────────────────
+# Two sources, shown side by side:
+#   1. Balances carried in from Tally (retention_deposit_balances), one row per
+#      Tally ledger, with what has since come back / been paid out.
+#   2. Retention deducted on SiteFlow bills (transaction_deductions), still held.
+RETENTION_KINDS = ("retention_receivable", "retention_payable", "deposit_paid")
+
+
+class RetentionDepositCreate(BaseModel):
+    company_id: UUID
+    kind: str = Field(..., pattern="^(retention_receivable|retention_payable|deposit_paid)$")
+    party_name: str = Field(..., min_length=1, max_length=255)
+    amount: float = Field(..., gt=0)
+    notes: Optional[str] = None
+
+
+class RetentionDepositSettle(BaseModel):
+    amount: Optional[float] = Field(None, gt=0)
+    settled_on: Optional[date] = None
+
+
+def _rd_row(r: "models.RetentionDepositBalance") -> dict:
+    amount = round(float(r.amount or 0), 2)
+    settled = round(float(r.settled_amount or 0), 2)
+    return {
+        "id": str(r.id), "kind": r.kind, "ledger_name": r.ledger_name, "party_name": r.party_name,
+        "amount": amount, "settled_amount": settled, "outstanding": round(amount - settled, 2),
+        "settled_on": r.settled_on.isoformat() if r.settled_on else None,
+        "source": r.source, "notes": r.notes,
+    }
+
+
+@router.get("/retention-deposits")
+def list_retention_deposits(company_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    get_company_membership(db, current_user, company_id)
+    require_module_view(db, current_user, company_id, "finance")
+    try:
+        rows = db.query(models.RetentionDepositBalance).filter(
+            models.RetentionDepositBalance.company_id == company_id,
+        ).order_by(models.RetentionDepositBalance.kind, models.RetentionDepositBalance.amount.desc()).all()
+        carried = [_rd_row(r) for r in rows]
+    except ProgrammingError:
+        db.rollback()  # migration not applied yet: show only SiteFlow bill retention
+        carried = []
+
+    # Retention still held on SiteFlow bills.
+    deds = db.query(TransactionDeduction, Bill).join(Bill, Bill.id == TransactionDeduction.bill_id).filter(
+        Bill.company_id == company_id,
+        TransactionDeduction.deduction_type == "Retention",
+        func.lower(Bill.status) != "cancelled",
+    ).all()
+    names = resolve_party_names_batch(db, [b.party_company_user_id for _, b in deds])
+    bill_rows: Dict[tuple, dict] = {}
+    for d, b in deds:
+        held = round(float(d.amount or 0) - float(d.released_amount or 0), 2)
+        if held <= 0:
+            continue
+        kind = "retention_receivable" if is_revenue_invoice_type(b.invoice_type) else "retention_payable"
+        key = (kind, b.party_company_user_id)
+        row = bill_rows.setdefault(key, {"kind": kind, "party_name": names.get(b.party_company_user_id, "Unknown"), "outstanding": 0.0, "bills": 0})
+        row["outstanding"] = round(row["outstanding"] + held, 2)
+        row["bills"] += 1
+
+    totals = {k: 0.0 for k in RETENTION_KINDS}
+    for r in carried:
+        totals[r["kind"]] = round(totals[r["kind"]] + r["outstanding"], 2)
+    for r in bill_rows.values():
+        totals[r["kind"]] = round(totals[r["kind"]] + r["outstanding"], 2)
+    return {"carried": carried, "from_bills": sorted(bill_rows.values(), key=lambda x: -x["outstanding"]), "totals": totals}
+
+
+@router.post("/retention-deposits", status_code=201)
+def create_retention_deposit(req: RetentionDepositCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    get_company_membership(db, current_user, req.company_id)
+    require_permission(db, current_user, req.company_id, "finance:edit")
+    name = req.party_name.strip()
+    r = models.RetentionDepositBalance(
+        company_id=req.company_id, kind=req.kind, ledger_name=name, party_name=name,
+        amount=round(req.amount, 2), settled_amount=0, source="Manual",
+        notes=(req.notes or "").strip() or None,
+    )
+    db.add(r)
+    db.commit()
+    db.refresh(r)
+    return _rd_row(r)
+
+
+@router.post("/retention-deposits/{row_id}/settle")
+def settle_retention_deposit(row_id: UUID, req: Optional[RetentionDepositSettle] = None, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Record money received back (or paid out). Omitting the amount settles all of it."""
+    r = db.query(models.RetentionDepositBalance).filter(models.RetentionDepositBalance.id == row_id).first()
+    if not r:
+        raise HTTPException(status_code=404, detail="Entry not found")
+    get_company_membership(db, current_user, r.company_id)
+    require_permission(db, current_user, r.company_id, "finance:edit")
+    outstanding = round(float(r.amount) - float(r.settled_amount or 0), 2)
+    if outstanding <= 0:
+        raise HTTPException(status_code=409, detail="Nothing is left to settle on this entry")
+    amount = round(req.amount, 2) if req is not None and req.amount is not None else outstanding
+    if amount > outstanding:
+        raise HTTPException(status_code=422, detail=f"\u20b9{amount:,.2f} is more than the \u20b9{outstanding:,.2f} still outstanding")
+    r.settled_amount = round(float(r.settled_amount or 0) + amount, 2)
+    r.settled_on = (req.settled_on if req is not None and req.settled_on else None) or datetime.now(timezone.utc).date()
+    db.commit()
+    db.refresh(r)
+    return _rd_row(r)

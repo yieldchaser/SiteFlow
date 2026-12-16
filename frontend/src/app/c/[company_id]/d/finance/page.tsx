@@ -17,6 +17,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import SegmentedTabs from "@/components/ui/Tabs";
 import { EmptyState } from "@/components/ui/EmptyState";
 import FieldHint from "@/components/ui/FieldHint";
+import RetentionDeposits from "./RetentionDeposits";
 
 interface Transaction {
   id: string;
@@ -168,7 +169,7 @@ export default function FinancePage() {
   const { activeProjectId } = useProject();
   const projectId = activeProjectId;
 
-  const [tab, setTab] = useState<"ledger" | "general_ledger" | "party" | "cashbook" | "pl" | "tally" | "payment_requests" | "accounts">("ledger");
+  const [tab, setTab] = useState<"ledger" | "general_ledger" | "party" | "cashbook" | "pl" | "tally" | "payment_requests" | "accounts" | "retention">("ledger");
   
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [projectLedger, setProjectLedger] = useState<LedgerEntry[]>([]);
@@ -1463,7 +1464,7 @@ export default function FinancePage() {
       {/* ── Main content area ── */}
       <div className="flex-1 flex flex-col overflow-hidden">
         <PageHeader
-          title={tab === "ledger" ? "Finance" : tab === "general_ledger" ? "Site Ledger" : tab === "party" ? "Party-wise Ledgers" : tab === "payment_requests" ? "Payment Requests" : tab === "accounts" ? "Company Cash & Bank Accounts" : tab === "cashbook" ? "Cash Book (Bank Ledger)" : tab === "pl" ? "Project P&L" : "Tally Sync Gateway"}
+          title={tab === "ledger" ? "Finance" : tab === "general_ledger" ? "Site Ledger" : tab === "party" ? "Party-wise Ledgers" : tab === "payment_requests" ? "Payment Requests" : tab === "accounts" ? "Company Cash & Bank Accounts" : tab === "cashbook" ? "Cash Book (Bank Ledger)" : tab === "pl" ? "Project P&L" : tab === "retention" ? "Retention & Deposits" : "Tally Sync Gateway"}
           subtitle="Bills, payments and money in the bank"
         >
           <div className="flex items-center gap-4 relative">
@@ -1537,6 +1538,7 @@ export default function FinancePage() {
               { id: "general_ledger", label: "General Ledger", icon: <Icon name="payments" className="w-3.5 h-3.5" /> },
               { id: "payment_requests", label: "Payment Requests", icon: <Icon name="envelope" className="w-3.5 h-3.5" /> },
               { id: "accounts", label: "Accounts", icon: <Icon name="bank" className="w-3.5 h-3.5" /> },
+              { id: "retention", label: "Retention & Deposits", icon: <Icon name="lock" className="w-3.5 h-3.5" /> },
               { id: "tally", label: "Tally Sync", icon: <Icon name="refresh" className="w-3.5 h-3.5" /> },
             ]}
             activeTab={tab}
@@ -1624,7 +1626,7 @@ export default function FinancePage() {
                 <div className="bg-card border border-border-custom rounded-lg p-4">
                   <div className="text-[10px] font-bold text-muted uppercase tracking-wider">Billed to clients</div>
                   <div className="text-xl font-extrabold text-foreground mt-1">{sumCell(view.total_invoice)}</div>
-                  <div className="text-[10px] text-danger mt-1">Still to collect: {money(view.unpaid_invoice)}</div>
+                  <div className="text-[10px] text-success mt-1">Still to collect: {money(view.unpaid_invoice)}</div>
                 </div>
                 <div className="bg-card border border-border-custom rounded-lg p-4">
                   <div className="text-[10px] font-bold text-muted uppercase tracking-wider">Bills from suppliers and subcontractors</div>
@@ -1914,8 +1916,9 @@ export default function FinancePage() {
             const statusChip = (status: string) => {
               if (status === "Advance Paid" || status === "Advance Received")
                 return "bg-success/10 text-success border border-success/20";
-              if (status === "To Pay" || status === "To Receive")
-                return "bg-danger/10 text-danger border border-danger/20";
+              // Money coming to us is green, money we owe is red.
+              if (status === "To Receive") return "bg-success/10 text-success border border-success/20";
+              if (status === "To Pay") return "bg-danger/10 text-danger border border-danger/20";
               return "bg-elevated text-muted border border-border-custom";
             };
             const filteredParties = companyParties.filter(p => {
@@ -1937,8 +1940,9 @@ export default function FinancePage() {
                   case "status": av = a.status || ""; bv = b.status || ""; break;
                   default: av = 0; bv = 0;
                 }
-                if (av < bv) return -partySort.dir;
-                if (av > bv) return partySort.dir;
+                // dir 1 = largest first (arrow down), dir -1 = smallest / A-Z first.
+                if (av < bv) return partySort.dir;
+                if (av > bv) return -partySort.dir;
                 return 0;
               });
             }
@@ -1970,7 +1974,7 @@ export default function FinancePage() {
                 <div className="bg-card border border-border-custom rounded-lg p-4 flex items-center justify-between relative overflow-hidden">
                   <div className="space-y-1 z-10">
                     <span className="text-[10px] font-bold text-danger/80 uppercase tracking-wider block">To Pay</span>
-                    <strong className="text-xl font-extrabold text-foreground tracking-tight block">{inr(partySums.to_pay)}</strong>
+                    <strong className="text-xl font-extrabold text-danger tracking-tight block">{inr(partySums.to_pay)}</strong>
                   </div>
                   <div className="h-9 w-9 rounded-full bg-danger/10 flex items-center justify-center text-danger z-10">
                     <Icon name="arrow_up" className="w-4 h-4" />
@@ -1978,10 +1982,10 @@ export default function FinancePage() {
                 </div>
                 <div className="bg-card border border-border-custom rounded-lg p-4 flex items-center justify-between relative overflow-hidden">
                   <div className="space-y-1 z-10">
-                    <span className="text-[10px] font-bold text-danger/80 uppercase tracking-wider block">To Receive</span>
-                    <strong className="text-xl font-extrabold text-foreground tracking-tight block">{inr(partySums.to_receive)}</strong>
+                    <span className="text-[10px] font-bold text-success/80 uppercase tracking-wider block">To Receive</span>
+                    <strong className="text-xl font-extrabold text-success tracking-tight block">{inr(partySums.to_receive)}</strong>
                   </div>
-                  <div className="h-9 w-9 rounded-full bg-danger/10 flex items-center justify-center text-danger z-10">
+                  <div className="h-9 w-9 rounded-full bg-success/10 flex items-center justify-center text-success z-10">
                     <Icon name="arrow_down" className="w-4 h-4" />
                   </div>
                 </div>
@@ -2065,7 +2069,7 @@ export default function FinancePage() {
                           </div>
                         </td>
                         <td className="p-3 text-foreground">{p.party_type || "—"}</td>
-                        <td className="p-3 text-right font-bold text-foreground">
+                        <td className={`p-3 text-right font-bold ${(p.to_receive || 0) > (p.to_pay || 0) ? "text-success" : (p.to_pay || 0) > 0 ? "text-danger" : "text-foreground"}`}>
                           {inr(Math.abs(p.balance || 0))}
                           {/* R2-418: the net balance alone summed to a number that matched
                               no tile above; surfacing each row's two directions makes the
@@ -2652,6 +2656,7 @@ export default function FinancePage() {
           )}
 
           {/* ── TALLY SYNC TAB ── */}
+          {tab === "retention" && <RetentionDeposits companyId={companyId} />}
           {tab === "tally" && (
             <div className="space-y-5">
               {tallyMsg && (
@@ -2967,7 +2972,7 @@ export default function FinancePage() {
               </div>
               <div className="px-6 py-4 border-b border-border-custom grid grid-cols-2 md:grid-cols-4 gap-3">
                 <div><span className="text-muted block uppercase text-[9px] tracking-wider">We have to pay</span><strong className="text-danger text-sm">{inr(sp.to_pay || 0)}</strong></div>
-                <div><span className="text-muted block uppercase text-[9px] tracking-wider">We have to receive</span><strong className="text-warning text-sm">{inr(sp.to_receive || 0)}</strong></div>
+                <div><span className="text-muted block uppercase text-[9px] tracking-wider">We have to receive</span><strong className="text-success text-sm">{inr(sp.to_receive || 0)}</strong></div>
                 <div><span className="text-muted block uppercase text-[9px] tracking-wider">Advance paid</span><strong className="text-foreground text-sm">{inr(sp.advance_paid || 0)}</strong></div>
                 <div><span className="text-muted block uppercase text-[9px] tracking-wider">Advance received</span><strong className="text-foreground text-sm">{inr(sp.advance_received || 0)}</strong></div>
               </div>

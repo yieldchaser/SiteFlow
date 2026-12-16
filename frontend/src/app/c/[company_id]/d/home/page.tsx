@@ -382,12 +382,12 @@ export default function ProjectsHomePage() {
           <div className="flex items-center gap-2">
             <span className="text-xs bg-primary/10 text-primary px-2 py-0.5 rounded font-semibold uppercase tracking-wider">Leave Management</span>
             {pendingLeavesCount > 0 && (
-              <span className="text-xs bg-success/10 text-success px-2 py-0.5 rounded font-semibold">{pendingLeavesCount} Pending</span>
+              <span className="text-xs bg-warning/10 text-warning px-2 py-0.5 rounded font-semibold">{pendingLeavesCount} waiting for you</span>
             )}
           </div>
           <h2 className="text-base font-semibold text-foreground">Approve Leave Requests of your site team</h2>
           <p className="text-xs text-muted max-w-2xl">
-            Enable auto attendance logs computation, leave balance updates & payroll line reconciliation directly inside SiteFlow.
+            Site staff apply on HR &gt; Leaves. Approve or reject here; approved days show as Paid Leave in attendance and come off their yearly balance.
           </p>
         </div>
         <button
@@ -396,6 +396,16 @@ export default function ProjectsHomePage() {
         >
           Open Leave Manager
         </button>
+      </div>
+      )}
+      {!seesLeaves && (
+      <div className="rounded-lg bg-card border border-border-custom p-5 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+        <div className="space-y-1">
+          <span className="text-xs bg-primary/10 text-primary px-2 py-0.5 rounded font-semibold uppercase tracking-wider">Leave</span>
+          <h2 className="text-base font-semibold text-foreground">Need leave, or applying for someone on your site?</h2>
+          <p className="text-xs text-muted max-w-2xl">Apply on HR &gt; Leaves. HR or an admin approves it, and you can see its status there.</p>
+        </div>
+        <a href={`/c/${companyId}/d/hr?tab=leaves`} className="shrink-0 px-4 py-2 rounded-md bg-primary hover:bg-primary-hover text-xs font-medium text-white">Apply for leave</a>
       </div>
       )}
 

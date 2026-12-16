@@ -158,3 +158,63 @@ def parse_masters(xml_text: str) -> ParsedMasters:
         else:  # Cash
             out.cash.append(CashRow(name=name, balance=round(closing, 2)))
     return out
+
+
+# ── Retention money and deposits ────────────────────────────────────────────
+# Tally keeps these in their own groups, not under Sundry Creditors/Debtors,
+# so parse_masters skips them. VCPL's books use:
+#   "Retention Money Receivable"  client holds back part of our running bills
+#   "Security Deposit Payable"    we hold back part of a subcontractor's bills
+#   "Deposits (Asset)"            EMD / security deposits we have paid out
+HELD_KINDS = ("retention_receivable", "retention_payable", "deposit_paid")
+
+
+@dataclass
+class HeldRow:
+    name: str
+    group: str
+    kind: str
+    party_name: str
+    amount: float
+
+
+def classify_held_group(parent: str) -> Optional[str]:
+    p = parent.lower()
+    if "retention" in p and "receivable" in p:
+        return "retention_receivable"
+    if ("retention" in p or "security deposit" in p) and "payable" in p:
+        return "retention_payable"
+    if p.startswith("deposits") and "asset" in p:
+        return "deposit_paid"
+    return None
+
+
+def _party_from_ledger(name: str) -> str:
+    """'Retention Money - KVJ Builders' -> 'KVJ Builders'; 'X - Deposit' -> 'X'."""
+    parts = [s.strip() for s in re.split(r"\s+-\s+", name) if s.strip()]
+    generic = re.compile(r"^(retention( money)?( receivable| payable)?|security deposit|earnest money deposit|emd|deposit)$", re.I)
+    rest = [s for s in parts if not generic.match(s)]
+    return " - ".join(rest) if rest else name.strip()
+
+
+def parse_held_balances(xml_text: str) -> list[HeldRow]:
+    """Retention and deposit ledgers with a non-zero closing balance."""
+    rows: list[HeldRow] = []
+    for block in re.findall(r"<LEDGER [^>]*>.*?</LEDGER>", xml_text, re.S):
+        nm = re.search(r'<LEDGER NAME="([^"]*)"', block)
+        name = html.unescape(nm.group(1).strip()) if nm else ""
+        if not name:
+            continue
+        parent = _inner(block, "PARENT")
+        kind = classify_held_group(parent)
+        if kind is None:
+            continue
+        # Bank fixed deposits (FDR) sit under Deposits (Asset) too, but they are
+        # the company's own investments, not money lodged with a party.
+        if kind == "deposit_paid" and re.match(r"(?i)\s*(fdr|fd\b|fixed deposit)", name):
+            continue
+        amount = round(abs(_amount(block, "CLOSINGBALANCE")), 2)
+        if amount <= 0:
+            continue
+        rows.append(HeldRow(name=name, group=parent, kind=kind, party_name=_party_from_ledger(name), amount=amount))
+    return rows

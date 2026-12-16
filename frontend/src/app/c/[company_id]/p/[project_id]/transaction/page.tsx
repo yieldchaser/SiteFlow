@@ -544,6 +544,7 @@ export default function TransactionPage() {
           companyId={companyId}
           projectId={projectId}
           members={members}
+          onMembersChanged={setMembers}
           costCodes={costCodes}
           bills={bills}
           onClose={() => setAddOpen(false)}
@@ -568,8 +569,9 @@ export default function TransactionPage() {
 
 // ── New Transaction modal (full taxonomy + shared sub-entities) ──────────────
 function NewTransactionModal({
-  companyId, projectId, members, costCodes, bills = [], onClose, onCreated, initialType,
+  companyId, projectId, members, onMembersChanged, costCodes, bills = [], onClose, onCreated, initialType,
 }: {
+  onMembersChanged: (m: Member[]) => void;
   initialType?: string;
   companyId: string;
   projectId: string;
@@ -646,9 +648,42 @@ function NewTransactionModal({
     if (sel && !filtered.some((m) => m.company_team_id === sel.company_team_id)) filtered.push(sel);
     return filtered.length ? filtered : members;
   })();
+  // Company clients not yet on this project (e.g. the ones imported from
+  // Tally). Picking one adds it to the project, so it can be billed at once.
+  const [companyClients, setCompanyClients] = useState<{ id: string; name: string }[]>([]);
+  const [attachingClient, setAttachingClient] = useState(false);
   useEffect(() => {
-    if (clientOnly && partyId && !partyOptions.some((m) => m.company_team_id === partyId)) setPartyId("");
-  }, [clientOnly, partyId, partyOptions]);
+    if (!clientOnly || !companyId) return;
+    fetch(getApi(`/library/parties/${companyId}?party_type=Client&limit=500`), { headers: authHeaders() })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((d) => setCompanyClients(Array.isArray(d) ? d.map((p: { id: string; name: string }) => ({ id: p.id, name: p.name })) : []))
+      .catch(() => setCompanyClients([]));
+  }, [clientOnly, companyId]);
+  const onProjectNames = new Set(partyOptions.map((m) => (m.name || "").trim().toLowerCase()));
+  const otherClients = companyClients.filter((c) => !onProjectNames.has((c.name || "").trim().toLowerCase()));
+  const pickParty = async (value: string) => {
+    if (!value.startsWith("lib:")) { setPartyId(value); return; }
+    setAttachingClient(true);
+    try {
+      const res = await fetch(getApi(`/projects/${projectId}/parties`), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(authHeaders() || {}) },
+        body: JSON.stringify({ party_id: value.slice(4) }),
+      });
+      if (!res.ok) { alert("Could not add this client to the project. Please try again."); return; }
+      const d = await res.json();
+      const mRes = await fetch(getApi(`/projects/${projectId}/members`), { headers: authHeaders() });
+      if (mRes.ok) onMembersChanged(await mRes.json());
+      setPartyId(d.company_team_id || "");
+    } catch {
+      alert("Could not add this client to the project. Please try again.");
+    } finally {
+      setAttachingClient(false);
+    }
+  };
+  useEffect(() => {
+    if (clientOnly && partyId && !attachingClient && !partyOptions.some((m) => m.company_team_id === partyId)) setPartyId("");
+  }, [clientOnly, partyId, partyOptions, attachingClient]);
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [date, setDate] = useState(todayLocalISO());
   const [dueDate, setDueDate] = useState("");
@@ -938,11 +973,24 @@ function NewTransactionModal({
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         <div className="col-span-2">
           <Lbl>{cfg.endpoint === "payment" ? (cfg.direction === "in" ? "Received From" : "Paid To") : cfg.endpoint === "debit" ? "Supplier or subcontractor" : cfg.endpoint === "credit" ? "Client" : cfg.direction === "out" ? "Party (Bill From)" : "Party (Bill To)"}</Lbl>
-          <select value={partyId} onChange={(e) => setPartyId(e.target.value)} className="w-full rounded-md border border-border-custom bg-background px-3 py-2 text-sm text-foreground">
-            <option value="">Select party</option>
-            {partyOptions.map((m) => (
-              <option key={m.company_team_id} value={m.company_team_id}>{m.name}{m.party_type ? ` — ${m.party_type}` : m.role ? ` (${m.role})` : ""}</option>
-            ))}
+          <select value={partyId} disabled={attachingClient} onChange={(e) => pickParty(e.target.value)} className="w-full rounded-md border border-border-custom bg-background px-3 py-2 text-sm text-foreground">
+            <option value="">{attachingClient ? "Adding client to this project..." : clientOnly ? "Select client" : "Select party"}</option>
+            {clientOnly && otherClients.length > 0 ? (
+              <>
+                {partyOptions.length > 0 && (
+                  <optgroup label="Clients on this project">
+                    {partyOptions.map((m) => <option key={m.company_team_id} value={m.company_team_id}>{m.name}</option>)}
+                  </optgroup>
+                )}
+                <optgroup label="Other company clients (added to this project when picked)">
+                  {otherClients.map((c) => <option key={c.id} value={`lib:${c.id}`}>{c.name}</option>)}
+                </optgroup>
+              </>
+            ) : (
+              partyOptions.map((m) => (
+                <option key={m.company_team_id} value={m.company_team_id}>{m.name}{m.party_type ? ` — ${m.party_type}` : m.role ? ` (${m.role})` : ""}</option>
+              ))
+            )}
           </select>
           {cfg.endpoint === "payment" && partyId && (() => {
             const want = cfg.direction === "in" ? REVENUE_TYPES : EXPENSE_TYPES;
@@ -964,7 +1012,7 @@ function NewTransactionModal({
               </div>
             );
           })()}
-          {clientOnly && members.length > 0 && partyOptions.length === 0 && (
+          {clientOnly && partyOptions.length === 0 && otherClients.length === 0 && (
             <FieldHint text="No client on this project yet. Add the client (party type Client) on the Party tab to bill them." href={`/c/${companyId}/p/${projectId}/party`} linkLabel="Go to Party" />
           )}
           {members.length === 0 && (

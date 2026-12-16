@@ -785,6 +785,27 @@ class ClientDeposit(Base):
     notes = Column(String, nullable=True)
     created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
 
+class RetentionDepositBalance(Base):
+    """Retention money and deposits carried in from the books (Tally), company-wide.
+
+    kind: retention_receivable (client holds our money), retention_payable (we
+    hold a subcontractor's money), deposit_paid (EMD / deposits we paid out).
+    Retention deducted on SiteFlow bills is not stored here; it stays on
+    transaction_deductions.
+    """
+    __tablename__ = "retention_deposit_balances"
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False)
+    kind = Column(String(30), nullable=False)
+    ledger_name = Column(String(255), nullable=False)
+    party_name = Column(String(255), nullable=False)
+    amount = Column(Numeric(18, 2), nullable=False)
+    settled_amount = Column(Numeric(18, 2), nullable=False, default=0)
+    settled_on = Column(Date, nullable=True)
+    source = Column(String(100), nullable=False, default="Manual")
+    notes = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
+
 class DebitNote(Base):
     __tablename__ = "debit_notes"
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
