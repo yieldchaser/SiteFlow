@@ -1010,7 +1010,7 @@ export default function ProcurementPage() {
           <div className="flex flex-wrap items-center justify-end gap-2 [&>button]:whitespace-nowrap">
             <SitePicker />
             <button onClick={() => { setSelectedRFQItem(""); setShowRFQDrawer(true); }} className="px-3.5 py-1.5 border border-primary/20 hover:bg-primary/10 rounded-md text-xs font-bold text-primary transition-all inline-flex items-center gap-1.5 cursor-pointer">
-              <Icon name="bolt" className="w-3.5 h-3.5" />Compare Quotes
+              <Icon name="bolt" className="w-3.5 h-3.5" />Compare RFQs
             </button>
             <button onClick={() => setShowIndentModal(true)} className="px-3.5 py-1.5 border border-border-custom hover:bg-elevated rounded-md text-xs font-bold text-foreground transition-all cursor-pointer">
               + Material Indent
@@ -2084,9 +2084,9 @@ export default function ProcurementPage() {
             <div className="flex-1 p-6 overflow-y-auto space-y-6">
               <EmptyState
                 title="No vendor quotes yet"
-                description="Once suppliers send prices for a quote request, you can compare them here side by side."
+                description="Once suppliers send prices for an RFQ, you can compare them here side by side."
                 action={{
-                  label: "Go to Quote Requests",
+                  label: "Go to RFQs",
                   href: `/c/${companyId}/d/procurement/rfq`,
                 }}
               />

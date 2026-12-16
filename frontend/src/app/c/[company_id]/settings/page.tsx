@@ -491,6 +491,7 @@ export default function CompanySettingsPage() {
       .then((d) => { if (d && typeof d === "object") setTermsTemplates(d); })
       .catch(() => {});
   }, [company_id, apiHost]);
+  useEffect(() => { loadTerms(); }, [loadTerms]);
   const saveTerms = async () => {
     setTermsStatus("saving");
     try {

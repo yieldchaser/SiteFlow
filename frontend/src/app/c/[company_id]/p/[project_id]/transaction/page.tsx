@@ -634,13 +634,21 @@ function NewTransactionModal({
   // Parties offered in the Bill-To / party picker, narrowed to the types that
   // fit this transaction (see wantPartyTypes), with the selected party kept
   // and a fallback to all members so none is ever hidden.
+  const clientOnly = isClientBill || cfg.endpoint === "credit";
   const partyOptions = (() => {
     if (!wantPartyTypes) return members;
-    const filtered = members.filter((m) => m.party_type && wantPartyTypes.includes(m.party_type));
+    const want = wantPartyTypes.map((t) => t.toLowerCase());
+    const filtered = members.filter((m) => m.party_type && want.includes(m.party_type.trim().toLowerCase()));
+    // A bill or credit note to the client may only go to a Client: no
+    // fallback to staff or suppliers (VCPL flagged this three times).
+    if (clientOnly) return filtered;
     const sel = members.find((m) => m.company_team_id === partyId);
     if (sel && !filtered.some((m) => m.company_team_id === sel.company_team_id)) filtered.push(sel);
     return filtered.length ? filtered : members;
   })();
+  useEffect(() => {
+    if (clientOnly && partyId && !partyOptions.some((m) => m.company_team_id === partyId)) setPartyId("");
+  }, [clientOnly, partyId, partyOptions]);
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [date, setDate] = useState(todayLocalISO());
   const [dueDate, setDueDate] = useState("");
@@ -956,6 +964,9 @@ function NewTransactionModal({
               </div>
             );
           })()}
+          {clientOnly && members.length > 0 && partyOptions.length === 0 && (
+            <FieldHint text="No client on this project yet. Add the client (party type Client) on the Party tab to bill them." href={`/c/${companyId}/p/${projectId}/party`} linkLabel="Go to Party" />
+          )}
           {members.length === 0 && (
             <FieldHint text="No parties on this project yet. Add suppliers, subcontractors and clients on the Party tab." href={`/c/${companyId}/p/${projectId}/party`} linkLabel="Go to Party" />
           )}
