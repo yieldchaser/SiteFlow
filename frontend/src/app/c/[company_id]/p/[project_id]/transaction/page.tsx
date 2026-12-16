@@ -4,6 +4,7 @@ import UnitInput from "@/components/UnitInput";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
+import TermsBox from "@/components/TermsBox";
 import { getApi, authHeaders, fmtINR, formatLabel, todayLocalISO, formatDate } from "@/lib/siteflow";
 import { readErrorDetail } from "@/lib/api";
 import { useCompanySettings } from "@/context/CompanySettingsContext";
@@ -690,6 +691,7 @@ function NewTransactionModal({
   const [gstPct, setGstPct] = useState("18");
   const [preTax, setPreTax] = useState(false);
   const [shipTo, setShipTo] = useState("");
+  const [billTerms, setBillTerms] = useState("");
   // Site address, used to prefill Ship To on a client bill (delivery goes to the site).
   const [siteAddress, setSiteAddress] = useState("");
   useEffect(() => {
@@ -892,6 +894,7 @@ function NewTransactionModal({
               : null,
             ship_to: isClientBill ? shipTo || null : null,
             boq_document_id: isClientBill ? boqDocId || null : null,
+            terms: isClientBill ? billTerms.trim() || null : undefined,
             custom_fields: isSalesInvoice ? customFields.toPayload() : [],
           }),
         });
@@ -1074,6 +1077,11 @@ function NewTransactionModal({
           </div>
         )}
 
+        {cfg.endpoint === "bill" && isClientBill && (
+          <div className="col-span-2">
+            <TermsBox companyId={companyId} docType="invoice" value={billTerms} onChange={setBillTerms} rows={3} />
+          </div>
+        )}
         {cfg.endpoint === "bill" && isClientBill && (
           <div className="col-span-2">
             <Lbl>Link to BOQ (Billed Value)</Lbl>

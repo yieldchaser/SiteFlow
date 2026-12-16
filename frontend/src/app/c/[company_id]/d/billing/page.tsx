@@ -1,4 +1,5 @@
 "use client";
+import TermsBox from "@/components/TermsBox";
 import {  getApiHost , readErrorDetail, detailToMessage} from "@/lib/api";
 
 import React, { useState, useEffect } from "react";
@@ -1756,16 +1757,7 @@ export default function SubcontractorBillingPage() {
                   </div>
                 </div>
 
-                <div>
-                  <label className="text-[10px] uppercase font-bold text-muted block mb-1">Terms &amp; Conditions</label>
-                  <textarea
-                    value={newBillTerms}
-                    onChange={(e) => setNewBillTerms(e.target.value)}
-                    placeholder="Pre-filled from company Invoice / Subcon Terms; edit as needed"
-                    rows={3}
-                    className="w-full bg-card border border-border-custom rounded-md px-3 py-2 text-xs text-foreground outline-none focus:border-secondary"
-                  />
-                </div>
+                <TermsBox companyId={String(companyId)} docType="invoice" value={newBillTerms} onChange={setNewBillTerms} rows={3} />
 
                 {billCustomFields.fields.length > 0 && (
                   <CustomFieldsSection
