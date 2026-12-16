@@ -145,9 +145,9 @@ export default function RetentionDeposits({ companyId }: { companyId: string }) 
                   <tr key={r.id} className="border-b border-border-custom/60">
                     <td className="p-3"><div className="font-semibold text-foreground">{r.party_name}</div>{r.ledger_name !== r.party_name && <div className="text-[10px] text-muted">{r.ledger_name}</div>}</td>
                     <td className="p-3 text-muted">{r.source}</td>
-                    <td className="p-3 text-right text-foreground">{inr(r.amount)}</td>
+                    <td className="p-3 text-right text-foreground">{r.amount < 0 ? `−${inr(-r.amount)}` : inr(r.amount)}</td>
                     <td className="p-3 text-right text-muted">{r.settled_amount > 0 ? <>{inr(r.settled_amount)}{r.settled_on && <div className="text-[10px]">{formatDate(r.settled_on)}</div>}</> : "—"}</td>
-                    <td className={`p-3 text-right font-bold ${r.outstanding <= 0 ? "text-muted" : k.tone === "in" ? "text-success" : "text-danger"}`}>{r.outstanding <= 0 ? "Settled" : inr(r.outstanding)}</td>
+                    <td className={`p-3 text-right font-bold ${r.outstanding <= 0 ? "text-muted" : k.tone === "in" ? "text-success" : "text-danger"}`}>{r.amount < 0 ? <span title="This ledger sits on the other side in Tally, so it reduces the total">−{inr(-r.outstanding)}<span className="block text-[10px] font-normal">reduces the total</span></span> : r.outstanding <= 0 ? "Settled" : inr(r.outstanding)}</td>
                     <td className="p-3 text-right">
                       {r.outstanding > 0 && (
                         <button onClick={() => setSettle({ row: r, amount: String(r.outstanding), date: todayLocalISO() })} className="px-2 py-1 rounded border border-border-custom text-[10px] font-semibold text-foreground hover:bg-elevated cursor-pointer">{k.settleLabel}</button>

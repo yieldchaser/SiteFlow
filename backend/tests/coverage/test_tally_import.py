@@ -133,3 +133,24 @@ def test_import_needs_finance_and_library_permission(client, db, make_tenant, au
         files={"file": ("empty.xml", io.BytesIO(b"<ENVELOPE></ENVELOPE>"), "text/xml")},
     )
     assert r.status_code == 422
+
+
+def test_parse_held_balances_kinds_signs_and_skips():
+    from app.tally_import import parse_held_balances
+    xml = (
+        '<ENVELOPE>'
+        '<LEDGER NAME="Retention Money - Asian"><PARENT>Retention Money Receivable</PARENT><CLOSINGBALANCE>-1000.00</CLOSINGBALANCE></LEDGER>'
+        '<LEDGER NAME="PBG Deduction - GPDL"><PARENT>Retention Money Receivable</PARENT><CLOSINGBALANCE>300.00</CLOSINGBALANCE></LEDGER>'
+        '<LEDGER NAME="Retention Money - Datta Coating"><PARENT>Security Deposit Payable</PARENT><CLOSINGBALANCE>500.00</CLOSINGBALANCE></LEDGER>'
+        '<LEDGER NAME="Earnest Money Deposit - Mumbai Port Trust"><PARENT>Deposits (Asset)</PARENT><CLOSINGBALANCE>-200.00</CLOSINGBALANCE></LEDGER>'
+        '<LEDGER NAME="FDR with BOB - 123"><PARENT>Deposits (Asset)</PARENT><CLOSINGBALANCE>-9999.00</CLOSINGBALANCE></LEDGER>'
+        '<LEDGER NAME="Retention Money - Kean"><PARENT>Retention Money Receivable</PARENT><CLOSINGBALANCE>0.00</CLOSINGBALANCE></LEDGER>'
+        '<LEDGER NAME="ABC Traders"><PARENT>Sundry Creditors</PARENT><CLOSINGBALANCE>700.00</CLOSINGBALANCE></LEDGER>'
+        '</ENVELOPE>'
+    )
+    rows = {r.name: r for r in parse_held_balances(xml)}
+    assert set(rows) == {"Retention Money - Asian", "PBG Deduction - GPDL", "Retention Money - Datta Coating", "Earnest Money Deposit - Mumbai Port Trust"}
+    assert rows["Retention Money - Asian"].kind == "retention_receivable" and rows["Retention Money - Asian"].amount == 1000.0
+    assert rows["PBG Deduction - GPDL"].amount == -300.0  # credit in a receivable group reduces it
+    assert rows["Retention Money - Datta Coating"].kind == "retention_payable" and rows["Retention Money - Datta Coating"].amount == 500.0
+    assert rows["Earnest Money Deposit - Mumbai Port Trust"].kind == "deposit_paid" and rows["Earnest Money Deposit - Mumbai Port Trust"].party_name == "Mumbai Port Trust"

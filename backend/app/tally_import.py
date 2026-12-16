@@ -213,8 +213,14 @@ def parse_held_balances(xml_text: str) -> list[HeldRow]:
         # the company's own investments, not money lodged with a party.
         if kind == "deposit_paid" and re.match(r"(?i)\s*(fdr|fd\b|fixed deposit)", name):
             continue
-        amount = round(abs(_amount(block, "CLOSINGBALANCE")), 2)
-        if amount <= 0:
+        # Tally exports debits as negative. Receivable retention and deposits
+        # are assets (normally debit), retention we hold is a liability
+        # (normally credit). A balance on the "wrong" side (e.g. a PBG credit
+        # sitting in Retention Money Receivable) reduces the total, so it is
+        # kept as a negative amount rather than flipped by abs().
+        closing = _amount(block, "CLOSINGBALANCE")
+        amount = round(closing if kind == "retention_payable" else -closing, 2)
+        if amount == 0:
             continue
         rows.append(HeldRow(name=name, group=parent, kind=kind, party_name=_party_from_ledger(name), amount=amount))
     return rows
