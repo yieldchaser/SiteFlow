@@ -149,7 +149,8 @@ def test_parse_held_balances_kinds_signs_and_skips():
         '</ENVELOPE>'
     )
     rows = {r.name: r for r in parse_held_balances(xml)}
-    assert set(rows) == {"Retention Money - Asian", "PBG Deduction - GPDL", "Retention Money - Datta Coating", "Earnest Money Deposit - Mumbai Port Trust"}
+    assert set(rows) == {"Retention Money - Asian", "PBG Deduction - GPDL", "Retention Money - Datta Coating", "Earnest Money Deposit - Mumbai Port Trust", "FDR with BOB - 123"}
+    assert rows["FDR with BOB - 123"].kind == "fixed_deposit" and rows["FDR with BOB - 123"].amount == 9999.0
     assert rows["Retention Money - Asian"].kind == "retention_receivable" and rows["Retention Money - Asian"].amount == 1000.0
     assert rows["PBG Deduction - GPDL"].amount == -300.0  # credit in a receivable group reduces it
     assert rows["Retention Money - Datta Coating"].kind == "retention_payable" and rows["Retention Money - Datta Coating"].amount == 500.0

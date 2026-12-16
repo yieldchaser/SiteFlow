@@ -2430,12 +2430,12 @@ def delete_subcontractor(team_id: UUID, db: Session = Depends(get_db), current_u
 #   1. Balances carried in from Tally (retention_deposit_balances), one row per
 #      Tally ledger, with what has since come back / been paid out.
 #   2. Retention deducted on SiteFlow bills (transaction_deductions), still held.
-RETENTION_KINDS = ("retention_receivable", "retention_payable", "deposit_paid")
+RETENTION_KINDS = ("retention_receivable", "retention_payable", "deposit_paid", "fixed_deposit")
 
 
 class RetentionDepositCreate(BaseModel):
     company_id: UUID
-    kind: str = Field(..., pattern="^(retention_receivable|retention_payable|deposit_paid)$")
+    kind: str = Field(..., pattern="^(retention_receivable|retention_payable|deposit_paid|fixed_deposit)$")
     party_name: str = Field(..., min_length=1, max_length=255)
     amount: float = Field(..., gt=0)
     notes: Optional[str] = None

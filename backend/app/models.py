@@ -518,6 +518,10 @@ class PurchaseOrder(Base):
     # creation so one approval cannot be ordered repeatedly.
     indent_id = Column(UUID(as_uuid=True), ForeignKey("material_indents.id", ondelete="SET NULL"), nullable=True)
     terms = Column(Text, nullable=True)  # Terms & Conditions; pre-filled from CompanyTerms on create
+    # Which RFQ this PO was placed against, and the vendor's own quotation no./date.
+    rfq_id = Column(UUID(as_uuid=True), ForeignKey("rfqs.id", ondelete="SET NULL"), nullable=True)
+    vendor_quote_ref = Column(String(255), nullable=True)
+    vendor_quote_date = Column(Date, nullable=True)
     created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
 
 class PurchaseOrderItem(Base):
@@ -805,6 +809,61 @@ class RetentionDepositBalance(Base):
     source = Column(String(100), nullable=False, default="Manual")
     notes = Column(String, nullable=True)
     created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
+
+class TallyBookLedger(Base):
+    """Read-only mirror of one Tally company's ledger list (every group).
+
+    `source` names the Tally company (e.g. "Vidson Mumbai"). Balances follow
+    Tally's sign: negative = debit, positive = credit.
+    """
+    __tablename__ = "tally_book_ledgers"
+    __table_args__ = (UniqueConstraint("company_id", "source", "name", name="ux_tally_book_ledgers_name"),)
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    source = Column(String(100), nullable=False)
+    name = Column(String(255), nullable=False)
+    parent = Column(String(255), nullable=True)
+    primary_group = Column(String(255), nullable=True)
+    nature = Column(String(30), nullable=True)  # Assets, Liabilities, Income, Expenses
+    # Tally gives balances for its current period: opening on period_start,
+    # closing at the period's end. Income/expense ledgers restart each year.
+    period_start = Column(Date, nullable=True)
+    opening_balance = Column(Numeric(18, 2), nullable=False, default=0)
+    closing_balance = Column(Numeric(18, 2), nullable=False, default=0)
+    gstin = Column(String(20), nullable=True)
+    pan = Column(String(20), nullable=True)
+    updated_at = Column(DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class TallyBookVoucher(Base):
+    """Read-only mirror of one Tally voucher (Day Book row)."""
+    __tablename__ = "tally_book_vouchers"
+    __table_args__ = (UniqueConstraint("company_id", "source", "guid", name="ux_tally_book_vouchers_guid"),)
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False)
+    source = Column(String(100), nullable=False)
+    guid = Column(String(120), nullable=False)
+    voucher_date = Column(Date, nullable=False)
+    voucher_type = Column(String(100), nullable=True)
+    voucher_number = Column(String(100), nullable=True)
+    party = Column(String(255), nullable=True)
+    narration = Column(Text, nullable=True)
+    reference = Column(String(255), nullable=True)
+    amount = Column(Numeric(18, 2), nullable=False, default=0)  # total debit side
+    items = Column(Text, nullable=True)  # JSON list of stock lines, if any
+    cancelled = Column(Boolean, nullable=False, default=False)
+
+
+class TallyBookEntry(Base):
+    """One ledger line of a mirrored Tally voucher (negative = debit)."""
+    __tablename__ = "tally_book_entries"
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    voucher_id = Column(UUID(as_uuid=True), ForeignKey("tally_book_vouchers.id", ondelete="CASCADE"), nullable=False, index=True)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False)
+    source = Column(String(100), nullable=False)
+    ledger = Column(String(255), nullable=False)
+    amount = Column(Numeric(18, 2), nullable=False)
+
 
 class DebitNote(Base):
     __tablename__ = "debit_notes"

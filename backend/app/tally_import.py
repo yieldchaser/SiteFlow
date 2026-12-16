@@ -166,7 +166,7 @@ def parse_masters(xml_text: str) -> ParsedMasters:
 #   "Retention Money Receivable"  client holds back part of our running bills
 #   "Security Deposit Payable"    we hold back part of a subcontractor's bills
 #   "Deposits (Asset)"            EMD / security deposits we have paid out
-HELD_KINDS = ("retention_receivable", "retention_payable", "deposit_paid")
+HELD_KINDS = ("retention_receivable", "retention_payable", "deposit_paid", "fixed_deposit")
 
 
 @dataclass
@@ -209,10 +209,11 @@ def parse_held_balances(xml_text: str) -> list[HeldRow]:
         kind = classify_held_group(parent)
         if kind is None:
             continue
-        # Bank fixed deposits (FDR) sit under Deposits (Asset) too, but they are
-        # the company's own investments, not money lodged with a party.
+        # Bank fixed deposits (FDR) sit under Deposits (Asset) too. They are the
+        # company's own money in the bank (often lodged as a guarantee), so they
+        # are their own kind rather than a deposit with a party.
         if kind == "deposit_paid" and re.match(r"(?i)\s*(fdr|fd\b|fixed deposit)", name):
-            continue
+            kind = "fixed_deposit"
         # Tally exports debits as negative. Receivable retention and deposits
         # are assets (normally debit), retention we hold is a liability
         # (normally credit). A balance on the "wrong" side (e.g. a PBG credit
@@ -224,3 +225,150 @@ def parse_held_balances(xml_text: str) -> list[HeldRow]:
             continue
         rows.append(HeldRow(name=name, group=parent, kind=kind, party_name=_party_from_ledger(name), amount=amount))
     return rows
+
+
+# ── Tally Books mirror: every ledger and every voucher ──────────────────────
+# Tally's reserved primary groups and the side of the balance sheet / P&L they
+# belong to. A sub-group (e.g. "Bank Accounts" under "Current Assets") takes
+# its primary group by walking up the PARENT chain.
+PRIMARY_NATURE = {
+    "capital account": "Liabilities", "loans (liability)": "Liabilities",
+    "current liabilities": "Liabilities", "suspense a/c": "Liabilities",
+    "branch / divisions": "Liabilities", "reserves & surplus": "Liabilities",
+    "fixed assets": "Assets", "investments": "Assets", "current assets": "Assets",
+    "misc. expenses (asset)": "Assets",
+    "sales accounts": "Income", "direct incomes": "Income", "indirect incomes": "Income",
+    "purchase accounts": "Expenses", "direct expenses": "Expenses", "indirect expenses": "Expenses",
+}
+
+
+@dataclass
+class BookLedger:
+    name: str
+    parent: str
+    primary_group: str
+    nature: Optional[str]
+    opening_balance: float
+    closing_balance: float
+    gstin: Optional[str] = None
+    pan: Optional[str] = None
+
+
+def _group_tree(xml_text: str) -> dict[str, str]:
+    tree: dict[str, str] = {}
+    for block in re.findall(r"<GROUP [^>]*>.*?</GROUP>", xml_text, re.S):
+        nm = re.search(r'<GROUP NAME="([^"]*)"', block)
+        if nm:
+            tree[html.unescape(nm.group(1).strip())] = _inner(block, "PARENT")
+    return tree
+
+
+def _primary_of(group: str, tree: dict[str, str]) -> str:
+    seen = set()
+    g = group
+    while g and g in tree and tree[g] and tree[g].strip("\x04 ").lower() != "primary" and g not in seen:
+        seen.add(g)
+        g = tree[g]
+    return g or group
+
+
+def parse_book_ledgers(xml_text: str) -> list[BookLedger]:
+    """Every ledger in a Tally masters export, with its primary group.
+
+    The export should carry the <GROUP> masters too (Tally's "All Masters"
+    export does); without them a ledger's primary group is its direct parent.
+    Balances keep Tally's sign: negative = debit, positive = credit.
+    """
+    tree = _group_tree(xml_text)
+    out: list[BookLedger] = []
+    for block in re.findall(r"<LEDGER [^>]*>.*?</LEDGER>", xml_text, re.S):
+        nm = re.search(r'<LEDGER NAME="([^"]*)"', block)
+        name = html.unescape(nm.group(1).strip()) if nm else ""
+        if not name:
+            continue
+        parent = _inner(block, "PARENT").strip("\x04 ")
+        primary = (_primary_of(parent, tree) if parent else "").strip("\x04 ")
+        if primary.lower() == "primary":
+            primary = name
+        gstin = _inner(block, "PARTYGSTIN") or None
+        if gstin and not _GSTIN_RE.search(gstin):
+            gstin = None
+        out.append(BookLedger(
+            name=name[:255], parent=parent[:255], primary_group=primary[:255],
+            nature=PRIMARY_NATURE.get(primary.lower()),
+            opening_balance=round(_amount(block, "OPENINGBALANCE"), 2),
+            closing_balance=round(_amount(block, "CLOSINGBALANCE"), 2),
+            gstin=gstin, pan=(_inner(block, "INCOMETAXNUMBER") or None),
+        ))
+    return out
+
+
+@dataclass
+class BookVoucher:
+    guid: str
+    date: str  # YYYYMMDD
+    voucher_type: str
+    voucher_number: str
+    party: str
+    narration: str
+    reference: str
+    cancelled: bool
+    entries: list[tuple[str, float]] = field(default_factory=list)
+    items: list[dict] = field(default_factory=list)
+
+    @property
+    def amount(self) -> float:
+        return round(sum(-a for _, a in self.entries if a < 0), 2)
+
+
+_ENTRY_RE = re.compile(r"<(ALLLEDGERENTRIES|LEDGERENTRIES)\.LIST>(.*?)</\1\.LIST>", re.S)
+_ITEM_RE = re.compile(r"<(ALLINVENTORYENTRIES|INVENTORYENTRIES)\.LIST>(.*?)</\1\.LIST>", re.S)
+
+
+def parse_book_vouchers(xml_text: str) -> list[BookVoucher]:
+    """Every voucher in a Tally Day Book / voucher export.
+
+    Optional (memo) vouchers are skipped; cancelled ones are kept and flagged.
+    Ledger amounts keep Tally's sign: negative = debit.
+    """
+    out: list[BookVoucher] = []
+    for block in re.findall(r"<VOUCHER [^>]*>.*?</VOUCHER>", xml_text, re.S):
+        if _inner(block, "ISOPTIONAL").lower() == "yes" or _inner(block, "ISDELETED").lower() == "yes":
+            continue
+        # Memorandum vouchers never touch the accounts.
+        if (_inner(block, "VOUCHERTYPENAME") or "").strip().lower() == "memorandum":
+            continue
+        guid = _inner(block, "GUID")
+        d = re.search(r"<DATE[^>]*>(\d{8})</DATE>", block)
+        if not guid or not d:
+            continue
+        head = block
+        # Header fields live before the first entry list.
+        cut = re.search(r"<(ALL)?(LEDGER|INVENTORY)ENTRIES\.LIST>", block)
+        if cut:
+            head = block[:cut.start()]
+        v = BookVoucher(
+            guid=guid[:120], date=d.group(1),
+            voucher_type=(_inner(head, "VOUCHERTYPENAME") or "")[:100],
+            voucher_number=(_inner(head, "VOUCHERNUMBER") or "")[:100],
+            party=(_inner(head, "PARTYLEDGERNAME") or "")[:255],
+            narration=_inner(head, "NARRATION"),
+            reference=(_inner(head, "REFERENCE") or "")[:255],
+            cancelled=_inner(head, "ISCANCELLED").lower() == "yes",
+        )
+        for _, body in _ITEM_RE.findall(block):
+            # Inventory lines carry their own nested ledger lists; take them out
+            # so their accounting lines are not read twice below.
+            item = _inner(body, "STOCKITEMNAME")
+            if item:
+                v.items.append({
+                    "item": item, "qty": _inner(body, "ACTUALQTY") or _inner(body, "BILLEDQTY"),
+                    "rate": _inner(body, "RATE"), "amount": round(_amount(body, "AMOUNT"), 2),
+                })
+        acct = _ITEM_RE.sub("", block)
+        for _, body in _ENTRY_RE.findall(acct):
+            ledger = _inner(body, "LEDGERNAME")
+            if ledger:
+                v.entries.append((ledger[:255], round(_amount(body, "AMOUNT"), 2)))
+        out.append(v)
+    return out

@@ -17,7 +17,7 @@ from app.models import (
     PurchaseOrder, PurchaseOrderItem,
     GoodsReceiptNote, GRNItem,
     WarehouseInventory, MaterialTransaction,
-    Project, User, ApprovalRule, CompanyTeam, LibraryParty, LibraryMaterial
+    Project, User, ApprovalRule, CompanyTeam, LibraryParty, LibraryMaterial, RFQ
 )
 from app.approvals import (
     find_matching_rule,
@@ -102,6 +102,10 @@ class POCreateRequest(BaseModel):
     # R2-372: raise this PO from an approved material indent. The link is
     # validated, capped at the approved quantities, and marks the indent ordered.
     indent_id: Optional[UUID] = None
+    # The RFQ this PO is placed against, and the vendor's quotation no./date.
+    rfq_id: Optional[UUID] = None
+    vendor_quote_ref: Optional[str] = Field(None, max_length=255)
+    vendor_quote_date: Optional[date] = None
 
 class POResponseItemSchema(BaseModel):
     id: UUID
@@ -119,6 +123,10 @@ class POResponse(BaseModel):
     vendor_id: Optional[UUID] = None
     vendor_name: Optional[str] = None
     indent_id: Optional[UUID] = None
+    rfq_id: Optional[UUID] = None
+    rfq_number: Optional[str] = None
+    vendor_quote_ref: Optional[str] = None
+    vendor_quote_date: Optional[date] = None
     po_number: str
     po_date: datetime
     expected_delivery_date: Optional[datetime] = None
@@ -739,6 +747,13 @@ def cancel_indent(indent_id: UUID, db: Session = Depends(get_db), current_user: 
 # R2-179: PO_FEATURE_TYPE comes from app/approvals.py.
 
 
+def _rfq_number(db: Session, rfq_id) -> Optional[str]:
+    if not rfq_id:
+        return None
+    rfq = db.query(RFQ).filter(RFQ.id == rfq_id).first()
+    return rfq.rfq_number if rfq else None
+
+
 def _po_response(db: Session, po: PurchaseOrder) -> POResponse:
     items = db.query(PurchaseOrderItem).filter(PurchaseOrderItem.po_id == po.id).all()
     item_schemas = [
@@ -773,6 +788,10 @@ def _po_response(db: Session, po: PurchaseOrder) -> POResponse:
         vendor_id=po.vendor_id,
         vendor_name=vendor_name,
         indent_id=po.indent_id,
+        rfq_id=po.rfq_id,
+        rfq_number=_rfq_number(db, po.rfq_id),
+        vendor_quote_ref=po.vendor_quote_ref,
+        vendor_quote_date=po.vendor_quote_date,
         po_number=po.po_number,
         po_date=po.po_date,
         expected_delivery_date=po.expected_delivery_date,
@@ -872,6 +891,14 @@ def create_po(req: POCreateRequest, db: Session = Depends(get_db), current_user:
                     ),
                 )
 
+    rfq = None
+    if req.rfq_id is not None:
+        rfq = db.query(RFQ).filter(RFQ.id == req.rfq_id).first()
+        if not rfq or rfq.company_id != req.company_id:
+            raise HTTPException(status_code=404, detail="That RFQ was not found in this company")
+        if rfq.project_id != req.project_id:
+            raise HTTPException(status_code=422, detail=f"RFQ {rfq.rfq_number} is for a different project. Pick an RFQ from this project.")
+
     gross_amount = 0.0
     tax_amount = 0.0
 
@@ -898,6 +925,9 @@ def create_po(req: POCreateRequest, db: Session = Depends(get_db), current_user:
         project_id=req.project_id,
         vendor_id=vendor_id,
         indent_id=indent.id if indent is not None else None,
+        rfq_id=rfq.id if rfq is not None else None,
+        vendor_quote_ref=(req.vendor_quote_ref or "").strip() or None,
+        vendor_quote_date=req.vendor_quote_date,
         po_number=req.po_number,
         po_date=req.po_date,
         expected_delivery_date=req.expected_delivery_date,
@@ -1880,6 +1910,15 @@ def get_po_pdf(po_id: UUID, db: Session = Depends(get_db), current_user=Depends(
             party_lines.append(f"Against Indent: {indent.indent_number}")
             if indent.notes:
                 party_lines.append(f"For: {' '.join(str(indent.notes).split())}")
+    if po.rfq_id:
+        _rn = _rfq_number(db, po.rfq_id)
+        if _rn:
+            party_lines.append(f"Against RFQ: {_rn}")
+    if po.vendor_quote_ref or po.vendor_quote_date:
+        _q = po.vendor_quote_ref or ""
+        if po.vendor_quote_date:
+            _q = (_q + " dated " if _q else "Dated ") + po.vendor_quote_date.strftime('%d %b %Y')
+        party_lines.append(f"Vendor Quotation: {_q}")
 
     items = db.query(PurchaseOrderItem).filter(PurchaseOrderItem.po_id == po.id).all()
     received_by_po_item = {}
@@ -1887,7 +1926,7 @@ def get_po_pdf(po_id: UUID, db: Session = Depends(get_db), current_user=Depends(
     for gi in grn_items:
         received_by_po_item[gi.po_item_id] = received_by_po_item.get(gi.po_item_id, 0.0) + float(gi.received_qty)
 
-    table_headers = ["Material", "Qty", "Unit", "Rate", "Tax%", "Amount", "Received"]
+    table_headers = ["Material", "Qty", "Unit", "Rate", "GST %", "Amount", "Received"]
     col_widths = [30, 9, 8, 13, 7, 15, 15]
     table_rows = []
     for it in items:
@@ -1913,6 +1952,8 @@ def get_po_pdf(po_id: UUID, db: Session = Depends(get_db), current_user=Depends(
     if _vteam and _vteam.library_party_id:
         _vparty = db.query(LibraryParty).filter(LibraryParty.id == _vteam.library_party_id).first()
         vendor_gstin = (getattr(_vparty, "tax_no", "") or "").strip() if _vparty else ""
+    if vendor_gstin:
+        party_lines.insert(1, f"Vendor GSTIN: {vendor_gstin}")
     tax_amount = float(po.tax_amount or 0)
     totals_lines = [f"Gross Amount: {float(po.gross_amount or 0):.2f}"]
     if tax_amount > 0:
@@ -1927,14 +1968,37 @@ def get_po_pdf(po_id: UUID, db: Session = Depends(get_db), current_user=Depends(
                 inter_state = vendor_gstin[:2] != _site_code
         except Exception:
             inter_state = False
-        if inter_state:
-            totals_lines.append(f"IGST: {tax_amount:.2f}")
-        else:
-            cgst = round(tax_amount / 2, 2)
-            totals_lines.append(f"CGST: {cgst:.2f}")
-            totals_lines.append(f"SGST: {(tax_amount - cgst):.2f}")
-    totals_lines.append(f"Tax Amount: {tax_amount:.2f}")
-    totals_lines.append(f"Total Amount: {float(po.total_amount or 0):.2f}")
+        # One line per GST rate, labelled with its rate, the way a GST
+        # invoice reads (e.g. "CGST @ 9%" + "SGST @ 9%", or "IGST @ 18%").
+        by_rate: dict = {}
+        for it in items:
+            _g = float(it.quantity or 0) * float(it.rate or 0)
+            _r = float(it.tax_pct or 0)
+            if _r > 0:
+                by_rate[_r] = by_rate.get(_r, 0.0) + _g * _r / 100.0
+        _sum = sum(by_rate.values())
+        if not by_rate or abs(_sum - tax_amount) > 1.0:
+            by_rate = {None: tax_amount}
+
+        def _pct(x):
+            return f"{x:g}%"
+        for _r, _amt in sorted(by_rate.items(), key=lambda kv: (kv[0] is None, kv[0] or 0)):
+            if inter_state:
+                totals_lines.append(f"IGST{(' @ ' + _pct(_r)) if _r else ''}: {_amt:.2f}")
+            else:
+                _c = round(_amt / 2, 2)
+                totals_lines.append(f"CGST{(' @ ' + _pct(_r / 2)) if _r else ''}: {_c:.2f}")
+                totals_lines.append(f"SGST{(' @ ' + _pct(_r / 2)) if _r else ''}: {(_amt - _c):.2f}")
+    _site_state = (getattr(project, "state", None) or "") if project else ""
+    if _site_state:
+        party_lines.append(f"Place of Supply: {_site_state}")
+    totals_lines.append(f"Total GST: {tax_amount:.2f}")
+    totals_lines.append(f"Grand Total: {float(po.total_amount or 0):.2f}")
+    try:
+        from app.routers.billing import _amount_in_words
+        totals_lines.append(f"Amount in Words: {_amount_in_words(po.total_amount)}")
+    except Exception:
+        pass
 
     pdf_bytes = generate_document_pdf(
         title="Purchase Order",

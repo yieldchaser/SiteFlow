@@ -18,6 +18,8 @@ import SegmentedTabs from "@/components/ui/Tabs";
 import { EmptyState } from "@/components/ui/EmptyState";
 import FieldHint from "@/components/ui/FieldHint";
 import RetentionDeposits from "./RetentionDeposits";
+import TallyBooks from "./TallyBooks";
+import { ProjectTransactionModal } from "@/components/finance/NewTransactionModal";
 
 interface Transaction {
   id: string;
@@ -169,7 +171,7 @@ export default function FinancePage() {
   const { activeProjectId } = useProject();
   const projectId = activeProjectId;
 
-  const [tab, setTab] = useState<"ledger" | "general_ledger" | "party" | "cashbook" | "pl" | "tally" | "payment_requests" | "accounts" | "retention">("ledger");
+  const [tab, setTab] = useState<"ledger" | "general_ledger" | "party" | "cashbook" | "pl" | "tally" | "payment_requests" | "accounts" | "retention" | "books">("ledger");
   
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [projectLedger, setProjectLedger] = useState<LedgerEntry[]>([]);
@@ -526,7 +528,7 @@ export default function FinancePage() {
         window.location.replace(`/c/${companyId}/d/budget`);
         return;
       }
-      if (queryTab && ["ledger", "general_ledger", "party", "cashbook", "pl", "tally", "payment_requests", "accounts"].includes(queryTab)) {
+      if (queryTab && ["ledger", "general_ledger", "party", "cashbook", "pl", "tally", "payment_requests", "accounts", "retention", "books"].includes(queryTab)) {
         setTab(queryTab as any);
       }
     }
@@ -635,6 +637,7 @@ export default function FinancePage() {
     "Other Expense": "other_expense",
     "Equipment Expense": "equipment_expense",
   };
+  const [inlineTxnType, setInlineTxnType] = useState<string | null>(null);
   const openNewVoucher = (type: string) => {
     setIsDropdownOpen(false);
     // A subcontractor's running bill is raised against their work order on
@@ -660,7 +663,9 @@ export default function FinancePage() {
         alert("Pick a project in the menu first. Bills and expenses are recorded against a project.");
         return;
       }
-      router.push(`/c/${companyId}/p/${activeProjectId}/transaction?new=${key}`);
+      // Open the form right here instead of taking the user to the
+      // project's Transaction page.
+      setInlineTxnType(key);
       return;
     }
     setSelectedTxnType(type as any);
@@ -1466,7 +1471,7 @@ export default function FinancePage() {
       {/* ── Main content area ── */}
       <div className="flex-1 flex flex-col overflow-hidden">
         <PageHeader
-          title={tab === "ledger" ? "Finance" : tab === "general_ledger" ? "Site Ledger" : tab === "party" ? "Party-wise Ledgers" : tab === "payment_requests" ? "Payment Requests" : tab === "accounts" ? "Company Cash & Bank Accounts" : tab === "cashbook" ? "Cash Book (Bank Ledger)" : tab === "pl" ? "Project P&L" : tab === "retention" ? "Retention & Deposits" : "Tally Sync Gateway"}
+          title={tab === "ledger" ? "Finance" : tab === "general_ledger" ? "Site Ledger" : tab === "party" ? "Party-wise Ledgers" : tab === "payment_requests" ? "Payment Requests" : tab === "accounts" ? "Company Cash & Bank Accounts" : tab === "cashbook" ? "Cash Book (Bank Ledger)" : tab === "pl" ? "Project P&L" : tab === "retention" ? "Retention & Deposits" : tab === "books" ? "Tally Books" : "Tally Sync Gateway"}
           subtitle="Bills, payments and money in the bank"
         >
           <div className="flex items-center gap-4 relative">
@@ -1541,6 +1546,7 @@ export default function FinancePage() {
               { id: "payment_requests", label: "Payment Requests", icon: <Icon name="envelope" className="w-3.5 h-3.5" /> },
               { id: "accounts", label: "Accounts", icon: <Icon name="bank" className="w-3.5 h-3.5" /> },
               { id: "retention", label: "Retention & Deposits", icon: <Icon name="lock" className="w-3.5 h-3.5" /> },
+              { id: "books", label: "Tally Books", icon: <Icon name="book" className="w-3.5 h-3.5" /> },
               { id: "tally", label: "Tally Sync", icon: <Icon name="refresh" className="w-3.5 h-3.5" /> },
             ]}
             activeTab={tab}
@@ -2662,6 +2668,16 @@ export default function FinancePage() {
 
           {/* ── TALLY SYNC TAB ── */}
           {tab === "retention" && <RetentionDeposits companyId={companyId} />}
+          {tab === "books" && <TallyBooks companyId={companyId} />}
+          {inlineTxnType && activeProjectId && (
+            <ProjectTransactionModal
+              companyId={companyId}
+              projectId={activeProjectId}
+              initialType={inlineTxnType}
+              onClose={() => setInlineTxnType(null)}
+              onCreated={() => { setInlineTxnType(null); fetchData(); }}
+            />
+          )}
           {tab === "tally" && (
             <div className="space-y-5">
               {tallyMsg && (

@@ -3,7 +3,8 @@
 //
 // Two sources side by side:
 //  - balances brought in from Tally (Retention Money Receivable, Security
-//    Deposit Payable, Deposits (Asset) ledgers), with what has since come back
+//    Deposit Payable, Deposits (Asset) ledgers, and bank FDRs), with what has
+//    since come back
 //  - retention deducted on SiteFlow bills that is still held
 // Green = money that should come back to us. Red = money we must pay out.
 import React, { useCallback, useEffect, useState } from "react";
@@ -11,7 +12,7 @@ import { getApiHost, readErrorDetail, detailToMessage } from "@/lib/api";
 import { authHeaders, formatDate, todayLocalISO } from "@/lib/siteflow";
 import { Skeleton } from "@/components/ui/Skeleton";
 
-type Kind = "retention_receivable" | "retention_payable" | "deposit_paid";
+type Kind = "retention_receivable" | "retention_payable" | "deposit_paid" | "fixed_deposit";
 type Carried = { id: string; kind: Kind; ledger_name: string; party_name: string; amount: number; settled_amount: number; outstanding: number; settled_on: string | null; source: string; notes: string | null };
 type FromBills = { kind: Kind; party_name: string; outstanding: number; bills: number };
 type Data = { carried: Carried[]; from_bills: FromBills[]; totals: Record<Kind, number> };
@@ -21,6 +22,7 @@ const inr = (n: number) => `₹${(n || 0).toLocaleString("en-IN", { minimumFract
 const KINDS: { kind: Kind; title: string; help: string; tone: "in" | "out"; settleLabel: string }[] = [
   { kind: "retention_receivable", title: "Retention held by clients", help: "Money clients kept back from our running bills. It comes back to us when they release it.", tone: "in", settleLabel: "Received back" },
   { kind: "deposit_paid", title: "Deposits & EMD we paid", help: "Security deposits and earnest money we lodged. These should be refunded to us.", tone: "in", settleLabel: "Refunded to us" },
+  { kind: "fixed_deposit", title: "Fixed deposits (FDR)", help: "Our own fixed deposits with banks (for example FDRs with BOB lodged as bank guarantee margin). The money comes back when the FDR matures or is released.", tone: "in", settleLabel: "Matured / released" },
   { kind: "retention_payable", title: "Retention we hold for subcontractors", help: "Money we kept back from subcontractor bills. We must pay it out when the work is accepted.", tone: "out", settleLabel: "Paid out" },
 ];
 
@@ -109,7 +111,7 @@ export default function RetentionDeposits({ companyId }: { companyId: string }) 
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
         {KINDS.map((k) => (
           <div key={k.kind} className="bg-card border border-border-custom rounded-lg p-4">
             <span className={`text-[10px] font-bold uppercase tracking-wider block ${k.tone === "in" ? "text-success/80" : "text-danger/80"}`}>{k.title}</span>

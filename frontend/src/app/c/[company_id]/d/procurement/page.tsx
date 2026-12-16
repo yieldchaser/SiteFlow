@@ -16,6 +16,8 @@ import PageHeader from "@/components/PageHeader";
 import SegmentedTabs from "@/components/ui/Tabs";
 import { EmptyState } from "@/components/ui/EmptyState";
 import FieldHint from "@/components/ui/FieldHint";
+import RFQWorkspace from "./RFQWorkspace";
+import VendorPerformance from "./VendorPerformance";
 
 // Types
 interface IndentItem {
@@ -59,6 +61,8 @@ interface PO {
   // "pending_approval" is a purchase order waiting on an approval rule.
   approvalFlag: "pending" | "pending_approval" | "approved" | "rejected";
   indentId?: string | null;
+  rfqNumber?: string | null;
+  vendorQuoteRef?: string | null;
   date: string;
   expectedDeliveryDate?: string | null;
 }
@@ -128,15 +132,18 @@ export default function ProcurementPage() {
     }).format(num);
   };
 
-  const [tab, setTab] = useState<"po" | "indent" | "inventory" | "ledger" | "unbilled">("po");
+  const [tab, setTab] = useState<"po" | "indent" | "rfq" | "inventory" | "ledger" | "unbilled" | "vendors">("po");
 
   useEffect(() => {
     if (typeof window !== "undefined") {
       const queryParams = new URLSearchParams(window.location.search);
       const queryTab = queryParams.get("tab");
-      if (queryTab && ["po", "indent", "inventory", "ledger", "unbilled"].includes(queryTab)) {
+      if (queryTab && ["po", "indent", "rfq", "inventory", "ledger", "unbilled", "vendors"].includes(queryTab)) {
         setTab(queryTab as any);
       }
+      // "Raise PO from this RFQ" on the stand-alone RFQ page lands here.
+      const qRfq = queryParams.get("rfq");
+      if (qRfq) setPendingRfqForPO(qRfq);
     }
   }, []);
 
@@ -298,6 +305,8 @@ export default function ProcurementPage() {
           status: po.status,
           approvalFlag: po.approval_flag,
           indentId: po.indent_id || null,
+          rfqNumber: po.rfq_number || null,
+          vendorQuoteRef: po.vendor_quote_ref || null,
           date: po.po_date ? po.po_date.split("T")[0] : "",
           expectedDeliveryDate: po.expected_delivery_date || null,
         }));
@@ -414,7 +423,21 @@ export default function ProcurementPage() {
   // the two, caps quantities at what was approved and marks the indent ordered.
   const [poIndent, setPoIndent] = useState<Indent | null>(null);
   const [poDefaultTerms, setPoDefaultTerms] = useState("");
+  // RFQ this PO is placed against, and the vendor's own quotation no./date.
+  const [poRfqId, setPoRfqId] = useState("");
+  const [poQuoteRef, setPoQuoteRef] = useState("");
+  const [poQuoteDate, setPoQuoteDate] = useState("");
+  const [rfqOptions, setRfqOptions] = useState<Array<{ id: string; rfq_number: string; status: string }>>([]);
+  const [pendingRfqForPO, setPendingRfqForPO] = useState<string | null>(null);
   const [poTemplates, setPoTemplates] = useState<{ id: string; name: string; body: string }[]>([]);
+
+  useEffect(() => {
+    if (!showPOModal || !projectId) return;
+    fetch(`${getApiHost()}/apis/v3/procurement/rfq/${projectId}`, { headers: authHeaders() })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((rows) => setRfqOptions(Array.isArray(rows) ? rows.map((r: any) => ({ id: String(r.id), rfq_number: r.rfq_number, status: r.status })) : []))
+      .catch(() => setRfqOptions([]));
+  }, [showPOModal, projectId]);
 
   useEffect(() => {
     if (showPOModal && !newPOTerms) setNewPOTerms(poDefaultTerms);
@@ -603,8 +626,56 @@ export default function ProcurementPage() {
     setShowPOModal(true);
   };
 
+  // Fill the PO from an RFQ's quotes: each item at the chosen vendor's quoted
+  // rate (or the lowest quote when no vendor is picked yet).
+  const fillPOFromRfq = async (rfqId: string, vendorPartyId?: string) => {
+    setPoRfqId(rfqId);
+    if (!rfqId) return;
+    try {
+      const r = await fetch(`${getApiHost()}/apis/v3/procurement/rfq/${rfqId}/comparison`, { headers: authHeaders() });
+      if (!r.ok) return;
+      const rows: any[] = await r.json();
+      if (!rows.length) return;
+      const vendorName = vendorOptions.find((v) => v.id === (vendorPartyId ?? newPOVendor))?.name?.trim().toLowerCase();
+      let pickedVendor: string | null = vendorName || null;
+      if (!pickedVendor) {
+        // Lowest total across all items decides the vendor to suggest.
+        const totals: Record<string, number> = {};
+        rows.forEach((row) => (row.vendors || []).forEach((q: any) => {
+          const k = String(q.vendor_name).trim().toLowerCase();
+          totals[k] = (totals[k] || 0) + Number(q.quoted_rate) * Number(row.quantity);
+        }));
+        pickedVendor = Object.entries(totals).sort((a, b) => a[1] - b[1])[0]?.[0] || null;
+        const match = vendorOptions.find((v) => v.name.trim().toLowerCase() === pickedVendor);
+        if (match) setNewPOVendor(match.id);
+      }
+      setPoFormItems(rows.map((row) => {
+        const q = (row.vendors || []).find((x: any) => String(x.vendor_name).trim().toLowerCase() === pickedVendor)
+          || (row.vendors || []).find((x: any) => x.is_lowest);
+        return {
+          name: row.material_name, qty: Number(row.quantity) || 0, unit: row.unit,
+          rate: q ? Number(q.quoted_rate) : 0,
+          tax_pct: materials.find((m) => m.name === row.material_name)?.gst_rate ?? 18,
+        };
+      }));
+    } catch { /* leave lines as they are */ }
+  };
+
+  useEffect(() => {
+    if (!pendingRfqForPO || !vendorOptions.length) return;
+    const id = pendingRfqForPO;
+    setPendingRfqForPO(null);
+    setTab("po");
+    setShowPOModal(true);
+    fillPOFromRfq(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingRfqForPO, vendorOptions]);
+
   const closePOModal = () => {
     setShowPOModal(false);
+    setPoRfqId("");
+    setPoQuoteRef("");
+    setPoQuoteDate("");
     setPoIndent(null);
     setPoFormItems([{ name: "", qty: 0, unit: "", rate: 0, tax_pct: 18 }]);
   };
@@ -660,6 +731,9 @@ export default function ProcurementPage() {
           })),
           terms: newPOTerms || null,
           indent_id: poIndent?.id || null,
+          rfq_id: poRfqId || null,
+          vendor_quote_ref: poQuoteRef.trim() || null,
+          vendor_quote_date: poQuoteDate || null,
         }),
       });
       if (!res.ok) {
@@ -1009,9 +1083,9 @@ export default function ProcurementPage() {
         >
           <div className="flex flex-wrap items-center justify-end gap-2 [&>button]:whitespace-nowrap">
             <SitePicker />
-            <a href={`/c/${companyId}/d/procurement/rfq`} title="Ask vendors for rates (Request for Quotation) and record their quotes" className="px-3.5 py-1.5 bg-primary/15 border border-primary/30 hover:bg-primary/25 rounded-md text-xs font-bold text-primary transition-all inline-flex items-center gap-1.5 whitespace-nowrap">
+            <button onClick={() => setTab("rfq")} title="Ask vendors for rates (Request for Quotation) and record their quotes" className="px-3.5 py-1.5 bg-primary/15 border border-primary/30 hover:bg-primary/25 rounded-md text-xs font-bold text-primary transition-all inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer">
               <Icon name="envelope" className="w-3.5 h-3.5" />RFQs
-            </a>
+            </button>
             <button onClick={() => { setSelectedRFQItem(""); setShowRFQDrawer(true); }} className="px-3.5 py-1.5 border border-primary/20 hover:bg-primary/10 rounded-md text-xs font-bold text-primary transition-all inline-flex items-center gap-1.5 cursor-pointer">
               <Icon name="bolt" className="w-3.5 h-3.5" />Compare RFQs
             </button>
@@ -1028,11 +1102,11 @@ export default function ProcurementPage() {
         </PageHeader>
         <div className="px-6 py-2 border-b border-border-custom bg-card/60 text-[11px] text-muted flex flex-wrap items-center gap-1.5">
           <span className="font-semibold text-foreground">How buying works:</span>
-          <span>1. Material Indent (site asks)</span><span>→</span>
-          <a href={`/c/${companyId}/d/procurement/rfq`} className="text-primary font-semibold hover:underline">2. RFQ (ask vendors for rates)</a><span>→</span>
-          <span>3. Compare RFQs</span><span>→</span>
-          <span>4. Purchase Order</span><span>→</span>
-          <span>5. GRN (goods received)</span>
+          <button onClick={() => setTab("indent")} className="hover:text-primary hover:underline cursor-pointer">1. Material Indent (site asks)</button><span>→</span>
+          <button onClick={() => setTab("rfq")} className="text-primary font-semibold hover:underline cursor-pointer">2. RFQ (ask vendors for rates)</button><span>→</span>
+          <button onClick={() => setTab("rfq")} className="hover:text-primary hover:underline cursor-pointer">3. Compare RFQs</button><span>→</span>
+          <button onClick={() => setTab("po")} className="hover:text-primary hover:underline cursor-pointer">4. Purchase Order</button><span>→</span>
+          <button onClick={() => setTab("po")} className="hover:text-primary hover:underline cursor-pointer">5. GRN (goods received)</button>
         </div>
         {/* ── Top Bar Switcher ── */}
         <div className="px-6 py-2 border-b border-border-custom bg-card shrink-0 flex items-center justify-between overflow-x-auto gap-3">
@@ -1040,21 +1114,26 @@ export default function ProcurementPage() {
             tabs={[
               { id: "po", label: "PO", icon: <Icon name="description" className="w-3.5 h-3.5" /> },
               { id: "indent", label: "Indent", icon: <Icon name="inbox" className="w-3.5 h-3.5" /> },
+              { id: "rfq", label: "RFQs", icon: <Icon name="envelope" className="w-3.5 h-3.5" /> },
               { id: "inventory", label: "Inventory", icon: <Icon name="package" className="w-3.5 h-3.5" /> },
               { id: "ledger", label: "Ledger", icon: <Icon name="receipt" className="w-3.5 h-3.5" /> },
               { id: "unbilled", label: "Unbilled", icon: <Icon name="warning" className="w-3.5 h-3.5" /> },
+              { id: "vendors", label: "Vendor Performance", icon: <Icon name="bar_chart" className="w-3.5 h-3.5" /> },
             ]}
             activeTab={tab}
             onChange={(t) => setTab(t as any)}
           />
-          <Link href={`/c/${companyId}/d/procurement/vendor-performance`} className="whitespace-nowrap px-3 py-1.5 rounded-md text-xs font-semibold transition-all text-muted hover:text-foreground hover:bg-elevated inline-flex items-center gap-1.5 shrink-0 border border-border-custom">
-            <Icon name="bar_chart" className="w-3.5 h-3.5" />Vendor Performance
-          </Link>
+
         </div>
 
         {/* Content Workspace */}
         <div className="flex-1 overflow-y-auto">
           <PageShell width="wide">
+
+          {tab === "rfq" && (
+            <RFQWorkspace embedded onRaisePO={(rfqId) => { setTab("po"); setShowPOModal(true); fillPOFromRfq(rfqId); }} />
+          )}
+          {tab === "vendors" && <VendorPerformance embedded />}
           
           {/* TAB 1: INDENTS / REQUISITIONS */}
           {tab === "indent" && (
@@ -1231,6 +1310,7 @@ export default function ProcurementPage() {
                           <tr key={po.id} className="border-b border-border-custom hover:bg-elevated transition-all align-top">
                             <td className="px-5 py-3 font-sans text-foreground whitespace-nowrap">
                               <div className="font-bold text-foreground">{po.poNumber}</div>
+                              {po.rfqNumber && <div className="text-[10px] text-primary font-semibold">Against {po.rfqNumber}</div>}
                               <div className="text-[10px] text-muted font-normal">Date: {formatDate(po.date)}</div>
                               {po.expectedDeliveryDate && (() => {
                                 const late = !["received", "closed", "cancelled"].includes(po.status) && po.expectedDeliveryDate.slice(0, 10) < todayLocalISO();
@@ -1915,6 +1995,31 @@ export default function ProcurementPage() {
                 {vendorOptions.length === 0 && (
                   <FieldHint text="No suppliers yet. Add one in the Party Library." href={`/c/${companyId}/d/library`} linkLabel="Go to Library" />
                 )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2 border border-border-custom rounded-lg p-2 bg-card/50">
+                <div className="space-y-1 md:col-span-3">
+                  <label className="text-muted font-bold">Against RFQ <span className="font-normal">(optional)</span></label>
+                  <div className="flex gap-2">
+                    <select value={poRfqId} onChange={(e) => setPoRfqId(e.target.value)} className="flex-1 bg-input border border-border-custom rounded-lg p-2 text-foreground">
+                      <option value="">No RFQ</option>
+                      {rfqOptions.map((r) => <option key={r.id} value={r.id}>{r.rfq_number}{r.status === "closed" ? " (closed)" : ""}</option>)}
+                    </select>
+                    {poRfqId && (
+                      <button type="button" onClick={() => fillPOFromRfq(poRfqId)} title="Put the RFQ's items on this PO at the chosen vendor's quoted rates"
+                        className="px-2.5 rounded-lg border border-primary/30 bg-primary/10 text-primary font-bold cursor-pointer whitespace-nowrap">Fill lines from RFQ</button>
+                    )}
+                  </div>
+                  {rfqOptions.length === 0 && <p className="text-[10px] text-muted">No RFQs on this site yet. Use the RFQs tab to ask vendors for rates first.</p>}
+                </div>
+                <div className="space-y-1 md:col-span-2">
+                  <label className="text-muted font-bold">Vendor&apos;s quotation no.</label>
+                  <input type="text" value={poQuoteRef} onChange={(e) => setPoQuoteRef(e.target.value)} placeholder="e.g. BSPL/SALES/VI/DEC/2026-27" className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground" />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-muted font-bold">Quotation date</label>
+                  <input type="date" value={poQuoteDate} onChange={(e) => setPoQuoteDate(e.target.value)} className="w-full bg-input border border-border-custom rounded-lg p-2 text-foreground" />
+                </div>
               </div>
 
               {/* Multi-item list form */}
