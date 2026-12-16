@@ -38,8 +38,9 @@ export default function TallyBooks({ companyId }: { companyId: string }) {
   const [view, setView] = useState<"tb" | "daybook" | "ledger">("tb");
   const [error, setError] = useState<string | null>(null);
   const [ledgerName, setLedgerName] = useState<string>("");
-  const [importing, setImporting] = useState<{ source: string; kind: "ledgers" | "vouchers"; file: File | null } | null>(null);
+  const [importing, setImporting] = useState<{ source: string; files: File[] } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<string[]>([]);
 
   const loadSources = useCallback(async () => {
     setError(null);
@@ -58,22 +59,56 @@ export default function TallyBooks({ companyId }: { companyId: string }) {
 
   const openLedger = (name: string) => { setLedgerName(name); setView("ledger"); };
 
+  // Which Tally company a file belongs to: typed in the box, or read off the
+  // file name ("01 - Mumbai - vouchers part 1 of 6.xml" -> "Vidson Mumbai").
+  const sourceFor = (f: File, typed: string) => {
+    if (typed.trim()) return typed.trim();
+    const n = f.name.toLowerCase();
+    for (const [key, label] of [["mum", "Vidson Mumbai"], ["goa", "Vidson Goa"], ["guj", "Vidson Gujarat"]] as const) {
+      if (n.includes(key)) return label;
+    }
+    return "";
+  };
+
   const doImport = async () => {
-    if (!importing?.file || !importing.source.trim()) { alert("Pick the Tally file and say which Tally company it is from."); return; }
+    if (!importing || importing.files.length === 0) { alert("Pick the Tally export file(s)."); return; }
+    const missing = importing.files.filter((f) => !sourceFor(f, importing.source));
+    if (missing.length) { alert(`Say which Tally company "${missing[0].name}" is from.`); return; }
+    // Ledgers first, so vouchers land against ledgers that are already there.
+    const files = [...importing.files].sort((a, b) => {
+      const la = /ledger|master/i.test(a.name) ? 0 : 1, lb = /ledger|master/i.test(b.name) ? 0 : 1;
+      return la - lb || a.name.localeCompare(b.name);
+    });
     setBusy(true);
+    const log: string[] = [];
     try {
-      const fd = new FormData();
-      fd.append("company_id", companyId);
-      fd.append("source", importing.source.trim());
-      fd.append("kind", importing.kind);
-      fd.append("file", importing.file);
-      const r = await fetch(`${getApiHost()}/apis/v3/tally/books/import`, { method: "POST", headers: authHeaders(), body: fd });
-      if (!r.ok) { alert(detailToMessage(await readErrorDetail(r), "Could not read that file.")); return; }
-      const res = await r.json();
-      alert(importing.kind === "ledgers"
-        ? `Done. ${res.ledgers} ledgers brought in (${res.created} new, ${res.updated} updated).`
-        : `Done. ${res.vouchers} vouchers brought in (${res.created} new, ${res.replaced} already there and refreshed).`);
-      setImporting(null);
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        const src = sourceFor(f, importing.source);
+        log.push(`${i + 1}/${files.length} ${f.name}: bringing in...`);
+        setProgress([...log]);
+        const fd = new FormData();
+        fd.append("company_id", companyId);
+        fd.append("source", src);
+        fd.append("kind", "auto");
+        fd.append("file", f);
+        let msg: string;
+        try {
+          const r = await fetch(`${getApiHost()}/apis/v3/tally/books/import`, { method: "POST", headers: authHeaders(), body: fd });
+          if (!r.ok) {
+            msg = `not brought in: ${detailToMessage(await readErrorDetail(r), "could not read that file")}`;
+          } else {
+            const res = await r.json();
+            msg = res.kind === "ledgers"
+              ? `${src}: ${res.ledgers} ledgers (${res.created} new, ${res.updated} updated)`
+              : `${src}: ${res.vouchers} vouchers (${res.created} new, ${res.replaced} refreshed)`;
+          }
+        } catch {
+          msg = "not brought in: the connection dropped. Bring this file in again; nothing is duplicated.";
+        }
+        log[log.length - 1] = `${i + 1}/${files.length} ${f.name}: ${msg}`;
+        setProgress([...log]);
+      }
       await loadSources();
     } finally { setBusy(false); }
   };
@@ -90,7 +125,7 @@ export default function TallyBooks({ companyId }: { companyId: string }) {
             It does not change SiteFlow&apos;s own bills or party balances. <b>Dr</b> = debit, <b>Cr</b> = credit, as in Tally.
           </p>
         </div>
-        <button onClick={() => setImporting({ source: source || "", kind: "vouchers", file: null })} className="px-3 py-1.5 rounded-md border border-border-custom bg-card text-xs font-semibold text-foreground hover:bg-elevated cursor-pointer">Bring in from Tally</button>
+        <button onClick={() => { setProgress([]); setImporting({ source: "", files: [] }); }} className="px-3 py-1.5 rounded-md border border-border-custom bg-card text-xs font-semibold text-foreground hover:bg-elevated cursor-pointer">Bring in from Tally</button>
       </div>
 
       {error && <div className="p-3 text-xs rounded-lg bg-danger/10 border border-danger/20 text-danger">{error}</div>}
@@ -144,22 +179,26 @@ export default function TallyBooks({ companyId }: { companyId: string }) {
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={() => !busy && setImporting(null)}>
           <div className="bg-card border border-border-custom rounded-lg w-full max-w-md p-5 space-y-3" onClick={(e) => e.stopPropagation()}>
             <h3 className="text-sm font-bold text-foreground">Bring in from Tally</h3>
-            <label className="block text-[11px] font-semibold text-muted">Which Tally company is this from?
-              <input list="tb-sources" value={importing.source} onChange={(e) => setImporting({ ...importing, source: e.target.value })} placeholder="e.g. Vidson Mumbai"
+            <p className="text-[11px] text-muted">Pick one or more Tally XML exports: <b>All Masters</b> (ledgers) and <b>Day Book</b> (vouchers). You can pick them all at once; ledgers go in first.</p>
+            <input type="file" multiple accept=".xml,text/xml" onChange={(e) => setImporting({ ...importing, files: Array.from(e.target.files || []) })} className="block w-full text-xs text-foreground" />
+            <label className="block text-[11px] font-semibold text-muted">Which Tally company are they from?
+              <input list="tb-sources" value={importing.source} onChange={(e) => setImporting({ ...importing, source: e.target.value })} placeholder="Leave blank if the file names say Mumbai / Goa / Gujarat"
                 className="mt-1 w-full px-2 py-1.5 rounded-md border border-border-custom bg-background text-xs text-foreground" />
               <datalist id="tb-sources">{(sources || []).map((s) => <option key={s.source} value={s.source} />)}</datalist>
             </label>
-            <label className="block text-[11px] font-semibold text-muted">What is in the file?
-              <select value={importing.kind} onChange={(e) => setImporting({ ...importing, kind: e.target.value as "ledgers" | "vouchers" })}
-                className="mt-1 w-full px-2 py-1.5 rounded-md border border-border-custom bg-background text-xs text-foreground">
-                <option value="vouchers">Vouchers (Day Book export, any period)</option>
-                <option value="ledgers">Ledgers and groups (All Masters export)</option>
-              </select>
-            </label>
-            <input type="file" accept=".xml,text/xml" onChange={(e) => setImporting({ ...importing, file: e.target.files?.[0] || null })} className="block w-full text-xs text-foreground" />
-            <p className="text-[10px] text-muted">For a big company export one quarter of vouchers at a time. Bringing the same period in again refreshes it without making copies.</p>
+            {importing.files.length > 0 && (
+              <ul className="text-[11px] text-foreground max-h-32 overflow-y-auto border border-border-custom rounded-md p-2 space-y-0.5">
+                {importing.files.map((f) => <li key={f.name}>{f.name} <span className="text-muted">→ {sourceFor(f, importing.source) || "which company?"}</span></li>)}
+              </ul>
+            )}
+            {progress.length > 0 && (
+              <ul className="text-[11px] max-h-40 overflow-y-auto bg-elevated rounded-md p-2 space-y-0.5">
+                {progress.map((l, i) => <li key={i} className={l.includes("not brought in") ? "text-danger" : "text-foreground"}>{l}</li>)}
+              </ul>
+            )}
+            <p className="text-[10px] text-muted">Bringing the same file in again refreshes it without making copies. A big file can take a minute.</p>
             <div className="flex justify-end gap-2 pt-1">
-              <button disabled={busy} onClick={() => setImporting(null)} className="px-3 py-1.5 rounded-md border border-border-custom text-xs font-semibold cursor-pointer">Cancel</button>
+              <button disabled={busy} onClick={() => setImporting(null)} className="px-3 py-1.5 rounded-md border border-border-custom text-xs font-semibold cursor-pointer">{progress.length && !busy ? "Close" : "Cancel"}</button>
               <button disabled={busy} onClick={doImport} className="px-3 py-1.5 rounded-md bg-primary text-white text-xs font-bold cursor-pointer disabled:opacity-60">{busy ? "Bringing in..." : "Bring in"}</button>
             </div>
           </div>

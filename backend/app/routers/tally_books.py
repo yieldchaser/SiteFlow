@@ -35,7 +35,7 @@ def _decode(raw: bytes) -> str:
 async def import_books(
     company_id: uuid.UUID = Form(...),
     source: str = Form(..., min_length=1, max_length=100),
-    kind: str = Form(..., pattern="^(ledgers|vouchers)$"),
+    kind: str = Form("auto", pattern="^(ledgers|vouchers|auto)$"),
     period_start: Optional[date] = Form(None),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
@@ -51,6 +51,9 @@ async def import_books(
     text = _decode(raw)
     del raw
     src = source.strip()
+    if kind == "auto":
+        # A Day Book export carries <VOUCHER> blocks; a masters export does not.
+        kind = "vouchers" if "<VOUCHER " in text else "ledgers"
 
     if kind == "ledgers":
         # Tally's balances are for its current period; default to the
