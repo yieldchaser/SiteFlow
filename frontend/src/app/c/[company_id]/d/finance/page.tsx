@@ -284,6 +284,7 @@ export default function FinancePage() {
 
   // Company-level Party sub-tab states
   const [companyParties, setCompanyParties] = useState<any[]>([]);
+  const [partiesLoaded, setPartiesLoaded] = useState(false);
   const [showAddPartyModal, setShowAddPartyModal] = useState(false);
   const [partyTabStatus, setPartyTabStatus] = useState("All");
   // Sort the party ledger by any column. Default: largest balance owed first,
@@ -426,6 +427,7 @@ export default function FinancePage() {
           setCompanyParties(await partyRes.json());
         }
       } catch {}
+      setPartiesLoaded(true);
 
       // Zoho Books connection status (gates the per-bill push button)
       try {
@@ -2044,7 +2046,10 @@ export default function FinancePage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border-custom/40">
-                    {sortedParties.length === 0 && (
+                    {!partiesLoaded && (
+                      <tr><td colSpan={4} className="p-8 text-center text-xs text-muted">Loading parties and balances...</td></tr>
+                    )}
+                    {partiesLoaded && sortedParties.length === 0 && (
                       <tr>
                         <td colSpan={4} className="p-8">
                           <EmptyState

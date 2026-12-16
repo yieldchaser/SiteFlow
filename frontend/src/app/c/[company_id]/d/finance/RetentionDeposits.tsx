@@ -16,7 +16,7 @@ type Carried = { id: string; kind: Kind; ledger_name: string; party_name: string
 type FromBills = { kind: Kind; party_name: string; outstanding: number; bills: number };
 type Data = { carried: Carried[]; from_bills: FromBills[]; totals: Record<Kind, number> };
 
-const inr = (n: number) => `₹${(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+const inr = (n: number) => `₹${(n || 0).toLocaleString("en-IN", { minimumFractionDigits: Number.isInteger(n || 0) ? 0 : 2, maximumFractionDigits: 2 })}`;
 
 const KINDS: { kind: Kind; title: string; help: string; tone: "in" | "out"; settleLabel: string }[] = [
   { kind: "retention_receivable", title: "Retention held by clients", help: "Money clients kept back from our running bills. It comes back to us when they release it.", tone: "in", settleLabel: "Received back" },
