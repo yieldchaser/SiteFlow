@@ -9,12 +9,21 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { getApiHost, readErrorDetail, detailToMessage } from "@/lib/api";
 import { authHeaders, formatDate } from "@/lib/siteflow";
-import { Skeleton } from "@/components/ui/Skeleton";
 
 type Source = { source: string; ledgers: number; vouchers: number; first_date?: string; last_date?: string; ledgers_updated?: string; voucher_types: string[] };
 type Ledger = { name: string; parent: string | null; primary_group: string | null; nature: string | null; period_start: string | null; opening_balance: number; closing_balance: number; gstin: string | null; pan: string | null };
 type Voucher = { id: string; date: string; voucher_type: string | null; voucher_number: string | null; party: string | null; narration: string | null; reference: string | null; amount: number; cancelled: boolean; items: { item: string; qty: string; rate: string; amount: number }[]; entries: { ledger: string; amount: number }[] };
 type Statement = { ledger: string; parent: string | null; primary_group: string | null; nature: string | null; date_from: string; opening_balance: number; page_opening: number; closing_balance: number | null; total: number; lines: { date: string; voucher_type: string | null; voucher_number: string | null; party: string | null; narration: string | null; amount: number; balance: number; voucher_id: string }[] };
+
+// A plain, worded loading state: grey boxes alone read as "empty" to site staff.
+function Loading({ what }: { what: string }) {
+  return (
+    <div className="p-6 bg-card border border-border-custom rounded-lg flex items-center gap-3 text-xs text-muted" role="status" aria-live="polite">
+      <span className="inline-block w-4 h-4 rounded-full border-2 border-primary border-t-transparent animate-spin" />
+      <span>Loading {what}... The first load after a quiet spell can take up to a minute.</span>
+    </div>
+  );
+}
 
 const fmt = (n: number) => `₹${Math.abs(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 // Tally: negative = Debit, positive = Credit.
@@ -130,7 +139,7 @@ export default function TallyBooks({ companyId }: { companyId: string }) {
       </div>
 
       {error && <div className="p-3 text-xs rounded-lg bg-danger/10 border border-danger/20 text-danger">{error}</div>}
-      {!sources && <div className="space-y-3"><Skeleton className="h-16 w-full" /><Skeleton className="h-64 w-full" /></div>}
+      {!sources && <Loading what="your Tally books" />}
 
       {sources && sources.length === 0 && !error && (
         <div className="bg-card border border-border-custom rounded-lg p-6 text-center">
@@ -237,7 +246,7 @@ function TrialBalance({ companyId, source, onOpen }: { companyId: string; source
   }, [rows, q, hideZero]);
 
   if (err) return <div className="p-3 text-xs rounded-lg bg-danger/10 border border-danger/20 text-danger">{err}</div>;
-  if (!rows) return <Skeleton className="h-64 w-full" />;
+  if (!rows) return <Loading what="the trial balance" />;
   const totDr = rows.reduce((a, l) => a + (l.closing_balance < 0 ? -l.closing_balance : 0), 0);
   const totCr = rows.reduce((a, l) => a + (l.closing_balance > 0 ? l.closing_balance : 0), 0);
   const asOn = rows.find((l) => l.period_start)?.period_start;
@@ -341,7 +350,7 @@ function DayBook({ companyId, source, types, onOpen }: { companyId: string; sour
         <span className="text-[11px] text-muted ml-auto">{total.toLocaleString("en-IN")} vouchers</span>
       </div>
       {err && <div className="p-3 text-xs rounded-lg bg-danger/10 border border-danger/20 text-danger">{err}</div>}
-      {!rows ? <Skeleton className="h-64 w-full" /> : (
+      {!rows ? <Loading what="vouchers" /> : (
         <div className="bg-card border border-border-custom rounded-lg overflow-x-auto">
           <table className="w-full text-xs">
             <thead><tr className="text-[10px] uppercase text-muted border-b border-border-custom"><th className="text-left px-3 py-2">Date</th><th className="text-left px-2 py-2">Type</th><th className="text-left px-2 py-2">No.</th><th className="text-left px-2 py-2">Party / Particulars</th><th className="text-right px-3 py-2">Amount</th></tr></thead>
@@ -393,6 +402,7 @@ function DayBook({ companyId, source, types, onOpen }: { companyId: string; sour
 function LedgerStatement({ companyId, source, name, onPick }: { companyId: string; source: string; name: string; onPick: (n: string) => void }) {
   const [all, setAll] = useState<string[]>([]);
   const [rows, setRows] = useState<Ledger[]>([]);
+  const [listLoading, setListLoading] = useState(true);
   const [pick, setPick] = useState(name);
   const [from, setFrom] = useState(fyStart());
   const [to, setTo] = useState("");
@@ -404,8 +414,9 @@ function LedgerStatement({ companyId, source, name, onPick }: { companyId: strin
 
   useEffect(() => { setPick(name); }, [name]);
   useEffect(() => {
+    setListLoading(true);
     fetch(`${getApiHost()}/apis/v3/tally/books/ledgers?company_id=${companyId}&source=${encodeURIComponent(source)}`, { headers: authHeaders() })
-      .then((r) => (r.ok ? r.json() : [])).then((ls: Ledger[]) => { setRows([...ls].sort((a, b) => Math.abs(b.closing_balance) - Math.abs(a.closing_balance))); setAll(ls.map((l) => l.name).sort((a, b) => a.localeCompare(b))); }).catch(() => { setAll([]); setRows([]); });
+      .then((r) => (r.ok ? r.json() : [])).then((ls: Ledger[]) => { setRows([...ls].sort((a, b) => Math.abs(b.closing_balance) - Math.abs(a.closing_balance))); setAll(ls.map((l) => l.name).sort((a, b) => a.localeCompare(b))); }).catch(() => { setAll([]); setRows([]); }).finally(() => setListLoading(false));
   }, [companyId, source]);
   useEffect(() => { setOffset(0); }, [name, from, to, source]);
   useEffect(() => {
@@ -434,7 +445,8 @@ function LedgerStatement({ companyId, source, name, onPick }: { companyId: strin
         <label className="text-[10px] text-muted font-semibold">From<input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="block mt-0.5 px-2 py-1 rounded-md border border-border-custom bg-background text-xs text-foreground" /></label>
         <label className="text-[10px] text-muted font-semibold">To<input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="block mt-0.5 px-2 py-1 rounded-md border border-border-custom bg-background text-xs text-foreground" /></label>
       </div>
-      {!name && (() => {
+      {!name && listLoading && <Loading what="ledgers" />}
+      {!name && !listLoading && (() => {
         const q = pick.trim().toLowerCase();
         const shown = rows.filter((l) => !q || l.name.toLowerCase().includes(q) || (l.parent || "").toLowerCase().includes(q) || (l.gstin || "").toLowerCase().includes(q));
         return (
@@ -461,7 +473,7 @@ function LedgerStatement({ companyId, source, name, onPick }: { companyId: strin
         );
       })()}
       {err && <div className="p-3 text-xs rounded-lg bg-danger/10 border border-danger/20 text-danger">{err}</div>}
-      {name && loading && <Skeleton className="h-64 w-full" />}
+      {name && loading && <Loading what="this ledger" />}
       {name && !loading && data && (
         <div className="bg-card border border-border-custom rounded-lg overflow-x-auto">
           <div className="px-4 py-2.5 border-b border-border-custom flex flex-wrap items-center justify-between gap-2">
