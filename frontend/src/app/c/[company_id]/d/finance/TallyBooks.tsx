@@ -403,6 +403,7 @@ function LedgerStatement({ companyId, source, name, onPick }: { companyId: strin
   const [all, setAll] = useState<string[]>([]);
   const [rows, setRows] = useState<Ledger[]>([]);
   const [listLoading, setListLoading] = useState(true);
+  const [sortBy, setSortBy] = useState<"big" | "dr" | "cr" | "name">("big");
   const [pick, setPick] = useState(name);
   const [from, setFrom] = useState(fyStart());
   const [to, setTo] = useState("");
@@ -449,10 +450,20 @@ function LedgerStatement({ companyId, source, name, onPick }: { companyId: strin
       {!name && !listLoading && (() => {
         const q = pick.trim().toLowerCase();
         const shown = rows.filter((l) => !q || l.name.toLowerCase().includes(q) || (l.parent || "").toLowerCase().includes(q) || (l.gstin || "").toLowerCase().includes(q));
+        // Tally: negative = Debit, positive = Credit.
+        if (sortBy === "dr") shown.sort((a, b) => a.closing_balance - b.closing_balance);
+        else if (sortBy === "cr") shown.sort((a, b) => b.closing_balance - a.closing_balance);
+        else if (sortBy === "name") shown.sort((a, b) => a.name.localeCompare(b.name));
         return (
           <div className="bg-card border border-border-custom rounded-lg overflow-hidden">
             <p className="px-4 py-2 text-[11px] text-muted border-b border-border-custom">
-              Click a ledger to see every entry with a running balance. {shown.length.toLocaleString("en-IN")} ledgers{q ? " match" : ", biggest balance first"}; type above to narrow down.
+              Click a ledger to see every entry with a running balance. {shown.length.toLocaleString("en-IN")} ledgers{q ? " match" : ""}; type above to narrow down.
+              <select value={sortBy} onChange={(e) => setSortBy(e.target.value as typeof sortBy)} className="ml-2 px-1.5 py-0.5 rounded border border-border-custom bg-background text-[11px] text-foreground">
+                <option value="big">Sort: biggest balance</option>
+                <option value="dr">Sort: biggest debit (Dr) first</option>
+                <option value="cr">Sort: biggest credit (Cr) first</option>
+                <option value="name">Sort: name A to Z</option>
+              </select>
             </p>
             <div className="max-h-[60vh] overflow-y-auto">
               <table className="w-full text-xs">
