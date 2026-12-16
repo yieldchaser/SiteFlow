@@ -1009,6 +1009,9 @@ export default function ProcurementPage() {
         >
           <div className="flex flex-wrap items-center justify-end gap-2 [&>button]:whitespace-nowrap">
             <SitePicker />
+            <a href={`/c/${companyId}/d/procurement/rfq`} title="Ask vendors for rates (Request for Quotation) and record their quotes" className="px-3.5 py-1.5 bg-primary/15 border border-primary/30 hover:bg-primary/25 rounded-md text-xs font-bold text-primary transition-all inline-flex items-center gap-1.5 whitespace-nowrap">
+              <Icon name="envelope" className="w-3.5 h-3.5" />RFQs
+            </a>
             <button onClick={() => { setSelectedRFQItem(""); setShowRFQDrawer(true); }} className="px-3.5 py-1.5 border border-primary/20 hover:bg-primary/10 rounded-md text-xs font-bold text-primary transition-all inline-flex items-center gap-1.5 cursor-pointer">
               <Icon name="bolt" className="w-3.5 h-3.5" />Compare RFQs
             </button>
@@ -1023,6 +1026,14 @@ export default function ProcurementPage() {
             </button>
           </div>
         </PageHeader>
+        <div className="px-6 py-2 border-b border-border-custom bg-card/60 text-[11px] text-muted flex flex-wrap items-center gap-1.5">
+          <span className="font-semibold text-foreground">How buying works:</span>
+          <span>1. Material Indent (site asks)</span><span>→</span>
+          <a href={`/c/${companyId}/d/procurement/rfq`} className="text-primary font-semibold hover:underline">2. RFQ (ask vendors for rates)</a><span>→</span>
+          <span>3. Compare RFQs</span><span>→</span>
+          <span>4. Purchase Order</span><span>→</span>
+          <span>5. GRN (goods received)</span>
+        </div>
         {/* ── Top Bar Switcher ── */}
         <div className="px-6 py-2 border-b border-border-custom bg-card shrink-0 flex items-center justify-between overflow-x-auto gap-3">
           <SegmentedTabs

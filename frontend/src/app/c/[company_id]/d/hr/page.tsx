@@ -2108,8 +2108,9 @@ export default function HRPayrollPage() {
                 />
               ) : !leaveBalInfo.company_has_templates ? (
                 <EmptyState
-                  title="No leave templates configured"
-                  description="Set up a leave template in Settings to assign Casual, Sick, and Earned leave entitlements."
+                  title="No leave policy set up yet"
+                  description="Set how many Casual, Sick and Earned leave days each person gets in a year. Until then leave can still be applied and approved, but balances are not tracked."
+                  action={{ label: "Set up leave policy", onClick: () => { window.location.href = `/c/${companyId}/settings?tab=payroll`; } }}
                 />
               ) : (
                 <div className="bg-card border border-border-custom rounded-md overflow-hidden">
