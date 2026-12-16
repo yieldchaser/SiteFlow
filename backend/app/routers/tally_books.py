@@ -200,6 +200,8 @@ def books_daybook(
     date_from: Optional[date] = None, date_to: Optional[date] = None,
     voucher_type: Optional[str] = None, q: Optional[str] = Query(None, max_length=100),
     offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
+    sort: str = Query("date", pattern="^(date|type|number|party|amount)$"),
+    direction: str = Query("desc", pattern="^(asc|desc)$"),
     db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
 ):
     get_company_membership(db, current_user, company_id)
@@ -216,7 +218,10 @@ def books_daybook(
         qry = qry.filter(or_(TallyBookVoucher.party.ilike(like), TallyBookVoucher.narration.ilike(like),
                              TallyBookVoucher.voucher_number.ilike(like), TallyBookVoucher.reference.ilike(like)))
     total = qry.count()
-    rows = qry.order_by(TallyBookVoucher.voucher_date.desc(), TallyBookVoucher.voucher_number.desc()).offset(offset).limit(limit).all()
+    col = {"date": TallyBookVoucher.voucher_date, "type": TallyBookVoucher.voucher_type, "number": TallyBookVoucher.voucher_number,
+           "party": TallyBookVoucher.party, "amount": TallyBookVoucher.amount}[sort]
+    first = col.asc().nulls_last() if direction == "asc" else col.desc().nulls_last()
+    rows = qry.order_by(first, TallyBookVoucher.voucher_date.desc(), TallyBookVoucher.voucher_number.desc(), TallyBookVoucher.id).offset(offset).limit(limit).all()
     ents = _entries_for(db, [v.id for v in rows])
     response.headers["X-Total-Count"] = str(total)
     return [_vrow(v, ents) for v in rows]

@@ -25,6 +25,29 @@ function Loading({ what }: { what: string }) {
   );
 }
 
+// Click a column heading to sort by it; click again to flip the order.
+type SortState = { key: string; dir: "asc" | "desc" };
+function SortTh({ label, k, sort, onSort, right, className = "" }: { label: string; k: string; sort: SortState; onSort: (s: SortState) => void; right?: boolean; className?: string }) {
+  const on = sort.key === k;
+  return (
+    <th className={`${right ? "text-right" : "text-left"} ${className}`} aria-sort={on ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
+      <button type="button" onClick={() => onSort({ key: k, dir: on ? (sort.dir === "desc" ? "asc" : "desc") : (right ? "desc" : "asc") })}
+        className={`inline-flex items-center gap-1 uppercase cursor-pointer hover:text-foreground ${on ? "text-foreground font-bold" : ""}`}>
+        {label}<span className="text-[9px]">{on ? (sort.dir === "asc" ? "▲" : "▼") : "↕"}</span>
+      </button>
+    </th>
+  );
+}
+// Debit and credit as separate positive numbers (Tally: negative = Dr).
+const drOf = (n: number) => (n < 0 ? -n : 0);
+const crOf = (n: number) => (n > 0 ? n : 0);
+function sortLedgers(ls: Ledger[], s: SortState): Ledger[] {
+  const v = (l: Ledger): string | number => s.key === "name" ? l.name.toLowerCase() : s.key === "group" ? (l.parent || "").toLowerCase()
+    : s.key === "dr" ? drOf(l.closing_balance) : s.key === "cr" ? crOf(l.closing_balance) : s.key === "opening" ? Math.abs(l.opening_balance) : Math.abs(l.closing_balance);
+  const m = s.dir === "asc" ? 1 : -1;
+  return [...ls].sort((a, b) => { const x = v(a), y = v(b); return (x < y ? -1 : x > y ? 1 : 0) * m; });
+}
+
 const fmt = (n: number) => `₹${Math.abs(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 // Tally: negative = Debit, positive = Credit.
 const drcr = (n: number) => (Math.abs(n) < 0.005 ? "₹0.00" : `${fmt(n)} ${n < 0 ? "Dr" : "Cr"}`);
@@ -223,6 +246,7 @@ function TrialBalance({ companyId, source, onOpen }: { companyId: string; source
   const [q, setQ] = useState("");
   const [hideZero, setHideZero] = useState(true);
   const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [tbSort, setTbSort] = useState<SortState>({ key: "bal", dir: "desc" });
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
@@ -285,14 +309,15 @@ function TrialBalance({ companyId, source, onOpen }: { companyId: string; source
                   </button>
                   {isOpen && (
                     <table className="w-full text-xs">
-                      <thead><tr className="text-[10px] uppercase text-muted"><th className="text-left px-6 py-1">Ledger</th><th className="text-left px-2 py-1">Under</th><th className="text-right px-2 py-1">Opening</th><th className="text-right px-4 py-1">Closing</th></tr></thead>
+                      <thead><tr className="text-[10px] uppercase text-muted"><SortTh label="Ledger" k="name" sort={tbSort} onSort={setTbSort} className="px-6 py-1" /><SortTh label="Under" k="group" sort={tbSort} onSort={setTbSort} className="px-2 py-1" /><SortTh label="Opening" k="opening" sort={tbSort} onSort={setTbSort} right className="px-2 py-1" /><SortTh label="Debit" k="dr" sort={tbSort} onSort={setTbSort} right className="px-2 py-1" /><SortTh label="Credit" k="cr" sort={tbSort} onSort={setTbSort} right className="px-4 py-1" /></tr></thead>
                       <tbody>
-                        {ls.sort((a, b) => Math.abs(b.closing_balance) - Math.abs(a.closing_balance)).map((l) => (
+                        {sortLedgers(ls, tbSort).map((l) => (
                           <tr key={l.name} className="border-t border-border-custom/50 hover:bg-elevated">
                             <td className="px-6 py-1.5"><button onClick={() => onOpen(l.name)} className="text-primary hover:underline text-left cursor-pointer">{l.name}</button>{l.gstin ? <span className="ml-2 text-[10px] text-muted">{l.gstin}</span> : null}</td>
                             <td className="px-2 py-1.5 text-muted">{l.parent}</td>
                             <td className="px-2 py-1.5 text-right text-muted">{drcr(l.opening_balance)}</td>
-                            <td className="px-4 py-1.5 text-right font-semibold text-foreground">{drcr(l.closing_balance)}</td>
+                            <td className="px-2 py-1.5 text-right font-semibold text-foreground">{l.closing_balance < 0 ? fmt(l.closing_balance) : ""}</td>
+                            <td className="px-4 py-1.5 text-right font-semibold text-foreground">{l.closing_balance > 0 ? fmt(l.closing_balance) : ""}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -319,14 +344,15 @@ function DayBook({ companyId, source, types, onOpen }: { companyId: string; sour
   const [rows, setRows] = useState<Voucher[] | null>(null);
   const [total, setTotal] = useState(0);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [dbSort, setDbSort] = useState<SortState>({ key: "date", dir: "desc" });
   const [err, setErr] = useState<string | null>(null);
   const LIMIT = 100;
 
   useEffect(() => { const t = setTimeout(() => setQDebounced(q), 400); return () => clearTimeout(t); }, [q]);
-  useEffect(() => { setOffset(0); }, [source, from, to, vtype, qDebounced]);
+  useEffect(() => { setOffset(0); }, [source, from, to, vtype, qDebounced, dbSort]);
   useEffect(() => {
     setRows(null); setErr(null);
-    const p = new URLSearchParams({ company_id: companyId, source, offset: String(offset), limit: String(LIMIT) });
+    const p = new URLSearchParams({ company_id: companyId, source, offset: String(offset), limit: String(LIMIT), sort: dbSort.key, direction: dbSort.dir });
     if (from) p.set("date_from", from);
     if (to) p.set("date_to", to);
     if (vtype) p.set("voucher_type", vtype);
@@ -338,7 +364,7 @@ function DayBook({ companyId, source, types, onOpen }: { companyId: string; sour
         setRows(await r.json());
       })
       .catch(() => { setErr("Could not load vouchers. Please refresh."); setRows([]); });
-  }, [companyId, source, from, to, vtype, qDebounced, offset]);
+  }, [companyId, source, from, to, vtype, qDebounced, offset, dbSort]);
 
   return (
     <div className="space-y-3">
@@ -353,7 +379,7 @@ function DayBook({ companyId, source, types, onOpen }: { companyId: string; sour
       {!rows ? <Loading what="vouchers" /> : (
         <div className="bg-card border border-border-custom rounded-lg overflow-x-auto">
           <table className="w-full text-xs">
-            <thead><tr className="text-[10px] uppercase text-muted border-b border-border-custom"><th className="text-left px-3 py-2">Date</th><th className="text-left px-2 py-2">Type</th><th className="text-left px-2 py-2">No.</th><th className="text-left px-2 py-2">Party / Particulars</th><th className="text-right px-3 py-2">Amount</th></tr></thead>
+            <thead><tr className="text-[10px] uppercase text-muted border-b border-border-custom"><SortTh label="Date" k="date" sort={dbSort} onSort={setDbSort} className="px-3 py-2" /><SortTh label="Type" k="type" sort={dbSort} onSort={setDbSort} className="px-2 py-2" /><SortTh label="No." k="number" sort={dbSort} onSort={setDbSort} className="px-2 py-2" /><SortTh label="Party / Particulars" k="party" sort={dbSort} onSort={setDbSort} className="px-2 py-2" /><SortTh label="Amount" k="amount" sort={dbSort} onSort={setDbSort} right className="px-3 py-2" /></tr></thead>
             <tbody>
               {rows.map((v) => (
                 <React.Fragment key={v.id}>
@@ -403,7 +429,7 @@ function LedgerStatement({ companyId, source, name, onPick }: { companyId: strin
   const [all, setAll] = useState<string[]>([]);
   const [rows, setRows] = useState<Ledger[]>([]);
   const [listLoading, setListLoading] = useState(true);
-  const [sortBy, setSortBy] = useState<"big" | "dr" | "cr" | "name">("big");
+  const [lsSort, setLsSort] = useState<SortState>({ key: "bal", dir: "desc" });
   const [pick, setPick] = useState(name);
   const [from, setFrom] = useState(fyStart());
   const [to, setTo] = useState("");
@@ -450,29 +476,22 @@ function LedgerStatement({ companyId, source, name, onPick }: { companyId: strin
       {!name && !listLoading && (() => {
         const q = pick.trim().toLowerCase();
         const shown = rows.filter((l) => !q || l.name.toLowerCase().includes(q) || (l.parent || "").toLowerCase().includes(q) || (l.gstin || "").toLowerCase().includes(q));
-        // Tally: negative = Debit, positive = Credit.
-        if (sortBy === "dr") shown.sort((a, b) => a.closing_balance - b.closing_balance);
-        else if (sortBy === "cr") shown.sort((a, b) => b.closing_balance - a.closing_balance);
-        else if (sortBy === "name") shown.sort((a, b) => a.name.localeCompare(b.name));
+        const sorted = sortLedgers(shown, lsSort);
         return (
           <div className="bg-card border border-border-custom rounded-lg overflow-hidden">
             <p className="px-4 py-2 text-[11px] text-muted border-b border-border-custom">
-              Click a ledger to see every entry with a running balance. {shown.length.toLocaleString("en-IN")} ledgers{q ? " match" : ""}; type above to narrow down.
-              <select value={sortBy} onChange={(e) => setSortBy(e.target.value as typeof sortBy)} className="ml-2 px-1.5 py-0.5 rounded border border-border-custom bg-background text-[11px] text-foreground">
-                <option value="big">Sort: biggest balance</option>
-                <option value="dr">Sort: biggest debit (Dr) first</option>
-                <option value="cr">Sort: biggest credit (Cr) first</option>
-                <option value="name">Sort: name A to Z</option>
-              </select>
+              Click a ledger to see every entry with a running balance. {shown.length.toLocaleString("en-IN")} ledgers{q ? " match" : ""}; type above to narrow down, or click a column heading to sort.
             </p>
             <div className="max-h-[60vh] overflow-y-auto">
               <table className="w-full text-xs">
+                <thead className="sticky top-0 bg-card"><tr className="text-[10px] uppercase text-muted border-b border-border-custom"><SortTh label="Ledger" k="name" sort={lsSort} onSort={setLsSort} className="px-4 py-2" /><SortTh label="Under" k="group" sort={lsSort} onSort={setLsSort} className="px-4 py-2" /><SortTh label="Debit" k="dr" sort={lsSort} onSort={setLsSort} right className="px-4 py-2" /><SortTh label="Credit" k="cr" sort={lsSort} onSort={setLsSort} right className="px-4 py-2" /></tr></thead>
                 <tbody>
-                  {shown.slice(0, 300).map((l) => (
+                  {sorted.slice(0, 300).map((l) => (
                     <tr key={l.name} className="border-b border-border-custom/40 hover:bg-background cursor-pointer" onClick={() => { setPick(l.name); onPick(l.name); }}>
                       <td className="px-4 py-1.5 text-primary font-semibold">{l.name}</td>
                       <td className="px-4 py-1.5 text-muted">{l.parent || l.primary_group}</td>
-                      <td className="px-4 py-1.5 text-right font-semibold text-foreground whitespace-nowrap">{drcr(l.closing_balance)}</td>
+                      <td className="px-4 py-1.5 text-right font-semibold text-foreground whitespace-nowrap">{l.closing_balance < 0 ? fmt(l.closing_balance) : ""}</td>
+                      <td className="px-4 py-1.5 text-right font-semibold text-foreground whitespace-nowrap">{l.closing_balance > 0 ? fmt(l.closing_balance) : ""}</td>
                     </tr>
                   ))}
                 </tbody>
