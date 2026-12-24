@@ -178,7 +178,10 @@ def _parse_dt(value: Optional[str]):
 
 
 def _project_progress(db: Session, project_id: uuid.UUID) -> float:
-    tasks = db.query(models.Task).filter(models.Task.project_id == project_id).all()
+    return _progress_of(db.query(models.Task).filter(models.Task.project_id == project_id).all())
+
+
+def _progress_of(tasks: list) -> float:
     if not tasks:
         return 0.0
     total_dur = sum((t.duration_days or 0) for t in tasks) or 1
@@ -190,16 +193,37 @@ def _project_progress(db: Session, project_id: uuid.UUID) -> float:
 
 
 def _project_cash(db: Session, project_id: uuid.UUID):
-    # D3: billed revenue vs billed cost - settlement and movement never count.
-    # Invoice value with GST (subtotal + GST), as the dashboard labels it.
+    return _list_stats(db, [project_id])[project_id][1:3]
+
+
+def _list_stats(db: Session, project_ids: list) -> dict:
+    """Progress, cash and pending to-dos of many projects in three queries. The
+    list used to ask four questions per project, seconds of waiting on a page."""
+    # Cash is D3: billed revenue vs billed cost - settlement and movement never
+    # count. Invoice value with GST (subtotal + GST), as the dashboard labels it.
     # total_payable also took off TDS and retention, which were still billed.
-    cash_in = db.query(func.coalesce(func.sum(models.Bill.subtotal + models.Bill.gst_amount), 0)).filter(
-        models.Bill.project_id == project_id, models.Bill.invoice_type.in_(REVENUE_INVOICE_TYPES), models.Bill.status != "Cancelled"
-    ).scalar() or 0
-    cash_out = db.query(func.coalesce(func.sum(models.Bill.subtotal + models.Bill.gst_amount), 0)).filter(
-        models.Bill.project_id == project_id, models.Bill.invoice_type.in_(EXPENSE_INVOICE_TYPES), models.Bill.status != "Cancelled"
-    ).scalar() or 0
-    return float(cash_in), float(cash_out)
+    tasks, cash_in, cash_out = {}, {}, {}
+    if not project_ids:
+        return {}
+    for t in db.query(models.Task).filter(models.Task.project_id.in_(project_ids)).all():
+        tasks.setdefault(t.project_id, []).append(t)
+    for pid, kind, total in db.query(
+        models.Bill.project_id, models.Bill.invoice_type,
+        func.coalesce(func.sum(models.Bill.subtotal + models.Bill.gst_amount), 0),
+    ).filter(
+        models.Bill.project_id.in_(project_ids), models.Bill.status != "Cancelled"
+    ).group_by(models.Bill.project_id, models.Bill.invoice_type).all():
+        if kind in REVENUE_INVOICE_TYPES:
+            cash_in[pid] = cash_in.get(pid, 0) + total
+        if kind in EXPENSE_INVOICE_TYPES:
+            cash_out[pid] = cash_out.get(pid, 0) + total
+    todos = dict(db.query(models.Todo.project_id, func.count(models.Todo.id)).filter(
+        models.Todo.project_id.in_(project_ids), models.Todo.status == "pending"
+    ).group_by(models.Todo.project_id).all())
+    return {
+        pid: (_progress_of(tasks.get(pid, [])), float(cash_in.get(pid, 0)), float(cash_out.get(pid, 0)), todos.get(pid, 0))
+        for pid in project_ids
+    }
 
 
 _MONEY_FIELDS = ("project_value", "cash_in", "cash_out")
@@ -220,15 +244,10 @@ def _without_money(row: dict) -> dict:
     return row
 
 
-def _serialize_project(db: Session, p: models.Project, include_members=False):
-    progress = _project_progress(db, p.id)
-    cash_in, cash_out = _project_cash(db, p.id)
-    # Every pending to-do counts once. An inner join on assignees dropped
-    # unassigned to-dos and counted a to-do once per assignee.
-    todo_pending = db.query(func.count(models.Todo.id)).filter(
-        models.Todo.project_id == p.id,
-        models.Todo.status == "pending"
-    ).scalar() or 0
+def _serialize_project(db: Session, p: models.Project, include_members=False, stats: Optional[tuple] = None):
+    if stats is None:
+        stats = _list_stats(db, [p.id])[p.id]
+    progress, cash_in, cash_out, todo_pending = stats
     data = {
         "id": str(p.id),
         "company_id": str(p.company_id),
@@ -390,7 +409,8 @@ class LocationCreate(BaseModel):
 @router.get("/company/{company_id}")
 def list_projects(company_id: uuid.UUID, db: Session = Depends(get_db), _: None = Depends(verify_company_access), current_user: models.User = Depends(get_current_user)):
     projects = scope_projects(db.query(models.Project).filter(models.Project.company_id == company_id), db, current_user, company_id).all()
-    rows = [_serialize_project(db, p) for p in projects]
+    stats = _list_stats(db, [p.id for p in projects])
+    rows = [_serialize_project(db, p, stats=stats[p.id]) for p in projects]
     if not _sees_money(db, current_user, company_id):
         rows = [_without_money(r) for r in rows]
     return rows

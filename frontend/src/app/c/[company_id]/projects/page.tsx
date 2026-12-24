@@ -280,7 +280,7 @@ export default function ProjectsPage() {
         {seesFinance && (
           <KpiCard
             label="Approval (Pending)"
-            value={summary.approvals_pending}
+            value={loading ? "—" : summary.approvals_pending}
             tooltip="Pending approvals across all projects (drawings, credit notes, payment requests)."
             onClick={() => router.push(`/c/${companyId}/d/payment-approval`)}
           />
@@ -288,13 +288,13 @@ export default function ProjectsPage() {
         {seesIndents && (
           <KpiCard
             label="Material (Pending)"
-            value={summary.materials_pending}
+            value={loading ? "—" : summary.materials_pending}
             tooltip="Pending material indent requests across all projects."
           />
         )}
         <KpiCard
           label="To Do (Pending)"
-          value={summary.todos_pending}
+          value={loading ? "—" : summary.todos_pending}
           tooltip="Pending to-dos assigned to you across all projects."
           onClick={() => router.push(`/c/${companyId}/d/todo`)}
         />
@@ -307,7 +307,7 @@ export default function ProjectsPage() {
           onChange={(e) => setScopeFilter(e.target.value)}
           className="rounded-md border border-border-custom bg-card px-3 py-2 text-sm text-foreground"
         >
-          <option value="All">All ({projects.length})</option>
+          <option value="All">{loading ? "All" : `All (${projects.length})`}</option>
           <option value="Pinned">Pinned</option>
         </select>
 
@@ -549,7 +549,7 @@ function KpiCard({
   onClick,
 }: {
   label: string;
-  value: number;
+  value: number | string;
   tooltip: string;
   onClick?: () => void;
 }) {

@@ -735,7 +735,7 @@ def read_root():
     }
 
 @app.get("/health")
-def health_check():
+async def health_check():
     # R2-080: stable liveness path for uptime pingers to hit instead of "/".
     # Deliberately cheap (no DB, no auth) so a wake-up ping answers fast.
     return {"status": "ok"}

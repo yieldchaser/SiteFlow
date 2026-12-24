@@ -601,8 +601,8 @@ export default function DPRPage() {
           {/* Dashboard Quick Stats Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {[
-              { label: "Workers on Latest Day", value: logs.length > 0 ? fmtQty(latestDayWorkers) : "—", desc: logs.length > 0 ? `Across ${latestDayLogs.length} report${latestDayLogs.length === 1 ? "" : "s"} on ${formatDate(logs[0].dpr_date)}` : "No DPR yet", color: "border-primary/20 bg-primary/5 text-primary" },
-              { label: "DPRs Logged", value: summary.activities_tracked || 0, desc: `${summary.issues_flagged || 0} with an issue flagged`, color: "border-secondary/20 bg-secondary/5 text-secondary" },
+              { label: "Workers on Latest Day", value: logs.length > 0 ? fmtQty(latestDayWorkers) : "—", desc: logs.length > 0 ? `Across ${latestDayLogs.length} report${latestDayLogs.length === 1 ? "" : "s"} on ${formatDate(logs[0].dpr_date)}` : logsLoaded ? "No DPR yet" : "Loading…", color: "border-primary/20 bg-primary/5 text-primary" },
+              { label: "DPRs Logged", value: logsLoaded ? logs.length : "—", desc: logsLoaded ? `${logs.filter((l) => l.issues?.trim()).length} with an issue flagged` : "Loading…", color: "border-secondary/20 bg-secondary/5 text-secondary" },
               { label: "Material Received Today", value: (summary.materials_received_today || 0) > 0 ? `${summary.materials_received_today} material${summary.materials_received_today === 1 ? "" : "s"}` : "Nothing received today", desc: "Received at this site today", color: "border-warning/20 bg-warning/5 text-warning" },
               { label: "Material Used Today", value: (summary.materials_used_today || 0) > 0 ? `${summary.materials_used_today} material${summary.materials_used_today === 1 ? "" : "s"}` : "No consumption logged", desc: "Used on site today, from today's DPRs", color: "border-primary/20 bg-primary/5 text-primary" }
             ].map((card, idx) => (

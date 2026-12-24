@@ -4,6 +4,7 @@ import uuid
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
+from sqlalchemy import exists, false
 from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
@@ -78,15 +79,13 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     except JWTError:
         raise credentials_exception
         
-    user = db.query(models.User).filter(models.User.id == user_id).first()
-    if user is None:
-        raise credentials_exception
-
+    # One round trip for both: this runs on every request.
     jti = payload.get("jti")
-    if jti:
-        revoked = db.query(models.RevokedToken).filter(models.RevokedToken.jti == jti).first()
-        if revoked:
-            raise credentials_exception
+    revoked = exists().where(models.RevokedToken.jti == jti) if jti else false()
+    row = db.query(models.User, revoked).filter(models.User.id == user_id).first()
+    if row is None or row[1]:
+        raise credentials_exception
+    user = row[0]
 
     issued_at = payload.get("iat")
     tokens_revoked_at = user.tokens_revoked_at
@@ -152,16 +151,26 @@ def is_self_only_member(db: Session, membership: Optional[models.CompanyTeam]) -
     return role is not None and is_self_only(role.permissions, membership.priority_type)
 
 
+def _membership(db: Session, user_id: uuid.UUID, company_id: uuid.UUID) -> Optional[models.CompanyTeam]:
+    """This user's seat in the company, or None. A GET asks for it several times
+    over, so enforce_self_only reads all of the user's seats once and leaves them
+    on the request's session."""
+    cached = db.info.get("seats")
+    if cached is not None and cached[0] == user_id:
+        return cached[1].get(company_id)
+    return db.query(models.CompanyTeam).filter(
+        models.CompanyTeam.user_id == user_id,
+        models.CompanyTeam.company_id == company_id,
+    ).first()
+
+
 def get_company_membership(
     db: Session, user: models.User, company_id: uuid.UUID, allow_self_only: bool = False
 ) -> models.CompanyTeam:
     """Verify the user actually belongs to the given company; raise 403 otherwise.
 
     Worker logins are refused too unless the caller passes allow_self_only."""
-    membership = db.query(models.CompanyTeam).filter(
-        models.CompanyTeam.user_id == user.id,
-        models.CompanyTeam.company_id == company_id,
-    ).first()
+    membership = _membership(db, user.id, company_id)
     if not membership:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -225,9 +234,7 @@ def _resolve_rbac_target_perms(db: Session, membership: models.CompanyTeam) -> t
     fail_closed = empty_permissions_fail_closed(db, membership.company_id)
     resolved_role = None
     if membership.role_id is not None:
-        resolved_role = db.query(models.CompanyRole).filter(
-            models.CompanyRole.id == membership.role_id
-        ).first()
+        resolved_role = db.get(models.CompanyRole, membership.role_id)
     if resolved_role is not None:
         role_perms = resolved_role.permissions or {}
         if role_perms:
@@ -308,10 +315,7 @@ def allowed_project_ids(db: Session, membership: Optional[models.CompanyTeam]) -
 
 
 def project_ids_for_user(db: Session, user: models.User, company_id: uuid.UUID) -> Optional[set]:
-    membership = db.query(models.CompanyTeam).filter(
-        models.CompanyTeam.user_id == user.id,
-        models.CompanyTeam.company_id == company_id,
-    ).first()
+    membership = _membership(db, user.id, company_id)
     return allowed_project_ids(db, membership)
 
 
@@ -346,7 +350,19 @@ def _ids_in_request(request: Request, body, key: str) -> list:
     return out
 
 
-async def enforce_project_scope(request: Request, db: Session = Depends(get_db)) -> None:
+async def _json_body(request: Request):
+    """The JSON body for the app-wide guards, or None. Kept apart from them because
+    only this part may be async: a database call inside an async function holds up
+    the whole server, and one slow query then stops every user at once."""
+    if request.method in ("POST", "PUT", "PATCH") and "application/json" in (request.headers.get("content-type") or ""):
+        try:
+            return await request.json()
+        except Exception:
+            return None
+    return None
+
+
+def enforce_project_scope(request: Request, body=Depends(_json_body), db: Session = Depends(get_db)) -> None:
     """App-wide guard: a member limited to some projects cannot read or write
     any other project, whichever endpoint names it (path, query or JSON body).
     Requests without a valid token are left to the endpoint's own auth."""
@@ -358,20 +374,11 @@ async def enforce_project_scope(request: Request, db: Session = Depends(get_db))
         user_id = uuid.UUID(str(payload.get("sub")))
     except (JWTError, ValueError, TypeError):
         return
-    body = None
-    if request.method in ("POST", "PUT", "PATCH") and "application/json" in (request.headers.get("content-type") or ""):
-        try:
-            body = await request.json()
-        except Exception:
-            body = None
     for project_id in _project_ids_in_request(request, body):
         project = db.query(models.Project).filter(models.Project.id == project_id).first()
         if project is None:
             continue
-        membership = db.query(models.CompanyTeam).filter(
-            models.CompanyTeam.user_id == user_id,
-            models.CompanyTeam.company_id == project.company_id,
-        ).first()
+        membership = _membership(db, user_id, project.company_id)
         allowed = allowed_project_ids(db, membership)
         if allowed is not None and project_id not in allowed:
             raise HTTPException(
@@ -380,10 +387,11 @@ async def enforce_project_scope(request: Request, db: Session = Depends(get_db))
             )
 
 
-async def enforce_self_only(request: Request, db: Session = Depends(get_db)) -> None:
+def enforce_self_only(request: Request, body=Depends(_json_body), db: Session = Depends(get_db)) -> None:
     """App-wide guard for worker logins. Someone who is a worker in every company
     they belong to can reach only _SELF_ONLY_ENDPOINTS. Someone who is a worker in
     one company and staff in another is refused only what belongs to the first."""
+    db.info.pop("seats", None)
     if _self_only_may_call(request):
         return
     header = request.headers.get("authorization") or ""
@@ -395,23 +403,19 @@ async def enforce_self_only(request: Request, db: Session = Depends(get_db)) -> 
     except (JWTError, ValueError, TypeError):
         return
     rows = (
-        db.query(models.CompanyTeam.company_id, models.CompanyTeam.priority_type, models.CompanyRole.permissions)
+        db.query(models.CompanyTeam, models.CompanyRole)
         .outerjoin(models.CompanyRole, models.CompanyRole.id == models.CompanyTeam.role_id)
         .filter(models.CompanyTeam.user_id == user_id)
         .all()
     )
-    locked = {cid for cid, priority, perms in rows if is_self_only(perms, priority)}
+    if request.method == "GET":
+        # Holding the rows also keeps the roles in the session for db.get.
+        db.info["seats"] = (user_id, {seat.company_id: seat for seat, _ in rows}, rows)
+    locked = {seat.company_id for seat, role in rows if role and is_self_only(role.permissions, seat.priority_type)}
     if not locked:
         return
     if len(locked) == len(rows):
         raise _self_only_refusal()
-
-    body = None
-    if request.method in ("POST", "PUT", "PATCH") and "application/json" in (request.headers.get("content-type") or ""):
-        try:
-            body = await request.json()
-        except Exception:
-            body = None
     if locked & set(_ids_in_request(request, body, "company_id")):
         raise _self_only_refusal()
     project_ids = _ids_in_request(request, body, "project_id")
@@ -595,10 +599,7 @@ def verify_company_access(
 ) -> None:
     """Dependency for URL-routed endpoints: 403s unless the caller is a member
     of the company_id path/query param already declared on the endpoint."""
-    membership = db.query(models.CompanyTeam).filter(
-        models.CompanyTeam.company_id == company_id,
-        models.CompanyTeam.user_id == current_user.id,
-    ).first()
+    membership = _membership(db, current_user.id, company_id)
     if not membership:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -620,10 +621,7 @@ def verify_project_access(
     project = db.query(models.Project).filter(models.Project.id == project_id).first()
     if not project:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
-    membership = db.query(models.CompanyTeam).filter(
-        models.CompanyTeam.company_id == project.company_id,
-        models.CompanyTeam.user_id == current_user.id,
-    ).first()
+    membership = _membership(db, current_user.id, project.company_id)
     if not membership:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

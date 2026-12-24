@@ -1,14 +1,7 @@
-﻿import { redirect } from "next/navigation";
+import ProjectPlanPage from "./gantt/page";
 
-interface PageProps {
-  params: Promise<{
-    company_id: string;
-  }> | {
-    company_id: string;
-  };
-}
-
-export default async function PlanningRedirect({ params }: PageProps) {
-  const resolvedParams = await (params instanceof Promise ? params : Promise.resolve(params));
-  redirect(`/c/${resolvedParams.company_id}/d/planning/gantt`);
+// Shows the plan here instead of redirecting to /gantt: the redirect left the
+// screen blank for many seconds, and dropped ?project= on the way.
+export default function PlanningPage() {
+  return <ProjectPlanPage />;
 }
