@@ -628,6 +628,71 @@ def update_work_order(wo_id: UUID, req: WOUpdateRequest, db: Session = Depends(g
         items=item_schemas
     )
 
+@router.get("/work-orders/{wo_id}/pdf")
+def get_work_order_pdf(wo_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    wo = db.query(WorkOrder).filter(WorkOrder.id == wo_id).first()
+    if not wo:
+        raise HTTPException(status_code=404, detail="Work order not found")
+    # Same checks as the work order list, including the member's own projects.
+    verify_project_access(wo.project_id, current_user, db)
+    require_module_view(db, current_user, wo.company_id, "billing")
+    from app.auth import project_ids_for_user
+    allowed = project_ids_for_user(db, current_user, wo.company_id)
+    if allowed is not None and wo.project_id not in allowed:
+        raise HTTPException(status_code=403, detail="This project is not one of yours. Ask your company owner or admin to add you to it.")
+
+    from app.utils.document_pdf import load_branding_assets, pdf_filename
+    project = db.query(Project).filter(Project.id == wo.project_id).first()
+    party_lines = [f"Subcontractor: {resolve_party_name(db, wo.subcontractor_id, fallback='N/A')}"]
+    team = db.query(CompanyTeam).filter(CompanyTeam.id == wo.subcontractor_id).first()
+    if team and team.library_party_id:
+        party = db.query(LibraryParty).filter(LibraryParty.id == team.library_party_id).first()
+        gstin = (getattr(party, "tax_no", "") or "").strip() if party else ""
+        if gstin:
+            party_lines.append(f"Subcontractor GSTIN: {gstin}")
+    if project:
+        party_lines.append(f"Project: {project.name}" + (f" ({project.code.strip()})" if project.code else ""))
+    party_lines += [
+        f"Work Order No: {wo.wo_number}",
+        f"Date: {wo.wo_date.strftime('%d %b %Y') if wo.wo_date else ''}",
+        f"Status: {(wo.status or '').replace('_', ' ').title()}",
+    ]
+
+    rows = []
+    items = db.query(WorkOrderItem).filter(WorkOrderItem.wo_id == wo.id).order_by(WorkOrderItem.created_at).all()
+    for it in items:
+        name, unit = it.description, it.unit
+        if it.boq_item_id and not (name and unit):
+            boq = db.query(models.BOQItem).filter(models.BOQItem.id == it.boq_item_id).first()
+            if boq:
+                name, unit = name or boq.item_name, unit or boq.unit
+        if it.task_id and not name:
+            task = db.query(models.Task).filter(models.Task.id == it.task_id).first()
+            name = task.name if task else None
+        amount = float(it.amount) if it.amount else float(it.quantity * it.rate)
+        rows.append([name or "Work item", f"{float(it.quantity):g}", unit or "", f"{float(it.rate):.2f}", f"{amount:.2f}"])
+
+    company_name, custom_banner = resolve_pdf_branding(db, wo.company_id, project)
+    pdf = generate_document_pdf(
+        title="Work Order",
+        party_lines=party_lines,
+        table_headers=["Work", "Qty", "Unit", "Rate", "Amount"],
+        table_rows=rows or [["(No line items)", "", "", "", ""]],
+        col_widths=[40, 10, 9, 15, 17],
+        totals_lines=[
+            f"Work Order Value: {float(wo.estimated_work_amount or 0):.2f}",
+            f"Amount in Words: {_amount_in_words(wo.estimated_work_amount)}",
+        ],
+        terms=wo.terms,
+        company_name=company_name,
+        custom_banner=custom_banner,
+        supplier_lines=resolve_supplier_tax_details(db, wo.company_id, project),
+        branding=load_branding_assets(db, wo.company_id),
+    )
+    return Response(content=pdf, media_type="application/pdf", headers={
+        "Content-Disposition": f'inline; filename="{pdf_filename(wo.wo_number or "work-order")}"'})
+
+
 @router.post("/work-orders/{wo_id}/cancel", response_model=WOResponse)
 def cancel_work_order(wo_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     wo = db.query(WorkOrder).filter(WorkOrder.id == wo_id).first()

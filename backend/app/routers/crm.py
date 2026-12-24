@@ -2,11 +2,11 @@ import json
 import uuid
 from datetime import datetime, timezone
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from app.database import get_db
-from app.auth import get_current_user, verify_company_access, get_company_membership, require_permission, verify_project_in_company, assert_cost_codes_known
+from app.auth import get_current_user, verify_company_access, get_company_membership, require_permission, require_module_view, verify_project_in_company, assert_cost_codes_known
 from app.models import (
     CRMLead, CRMQuotation, CRMQuotationItem, Company,
     CRMLeadSource, CRMLeadCategory, CRMLeadStatus, CompanyTeam, User,
@@ -913,6 +913,88 @@ def create_quotation(lead_id: uuid.UUID, req: QuotationCreateRequest, db: Sessio
         ) for i in persisted
     ]
     return res
+
+@router.get("/quotations/{quotation_id}/pdf")
+def get_quotation_pdf(quotation_id: uuid.UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """The quotation as the client should see it: selling rates only, never the
+    cost price or markup."""
+    quot = db.query(CRMQuotation).filter(CRMQuotation.id == quotation_id).first()
+    if not quot:
+        raise HTTPException(status_code=404, detail="Quotation not found")
+    lead = db.query(CRMLead).filter(CRMLead.id == quot.lead_id).first()
+    if not lead:
+        raise HTTPException(status_code=404, detail="Quotation not found")
+    get_company_membership(db, current_user, lead.company_id)
+    require_module_view(db, current_user, lead.company_id, "crm")
+
+    from app.routers.billing import _amount_in_words
+    from app.utils.document_pdf import (
+        load_branding_assets, pdf_filename, resolve_pdf_branding, resolve_supplier_tax_details,
+    )
+    from app.utils.pdf_generator import generate_document_pdf
+
+    qt_date = quot.qt_date or quot.created_at
+    client = lead.client_company_name or lead.contact_name
+    party_lines = [f"Client: {client}"]
+    if lead.client_company_name and lead.contact_name:
+        party_lines.append(f"Client Contact: {lead.contact_name}")
+    if lead.address:
+        party_lines.append(f"Client Address: {' '.join(str(lead.address).split())}")
+    party_lines += [
+        f"Quotation No: {quot.qt_no or '-'}",
+        f"Date: {qt_date.strftime('%d %b %Y') if qt_date else '-'}",
+        f"Subject: {quot.subject}",
+    ]
+
+    rows, subtotal = [], 0.0
+    items = (
+        db.query(CRMQuotationItem)
+        .filter(CRMQuotationItem.quotation_id == quot.id)
+        .order_by(CRMQuotationItem.created_at)
+        .all()
+    )
+    for it in items:
+        qty = float(it.qty or 0)
+        name = it.item_name
+        if it.length and it.width and it.height:
+            dims = [float(it.length), float(it.width), float(it.height)]
+            name += f" ({qty:g} x " + " x ".join(f"{d:g}" for d in dims) + ")"
+            qty *= dims[0] * dims[1] * dims[2]
+        rate = float(it.selling_price or 0) + float(it.supply_rate or 0) + float(it.installation_rate or 0)
+        amount = qty * rate
+        subtotal += amount
+        rows.append([name, it.hsn_sac or "", f"{qty:g}", it.unit, f"{rate:.2f}", f"{amount:.2f}"])
+
+    totals = [f"Subtotal: {subtotal:.2f}"]
+    if float(quot.discount or 0):
+        totals.append(f"Discount: -{float(quot.discount):.2f}")
+    for label, value in (("IGST", quot.igst_amount), ("CGST", quot.cgst_amount), ("SGST", quot.sgst_amount)):
+        if float(value or 0):
+            totals.append(f"{label}: {float(value):.2f}")
+    if float(quot.additional_charges or 0):
+        totals.append(f"Additional Charges: {float(quot.additional_charges):.2f}")
+    if float(quot.round_off or 0):
+        totals.append(f"Round Off: {float(quot.round_off):.2f}")
+    totals.append(f"Grand Total: {float(quot.total_amount or 0):.2f}")
+    totals.append(f"Amount in Words: {_amount_in_words(quot.total_amount)}")
+
+    company_name, custom_banner = resolve_pdf_branding(db, lead.company_id)
+    pdf = generate_document_pdf(
+        title="Quotation",
+        party_lines=party_lines,
+        table_headers=["Item", "HSN/SAC", "Qty", "Unit", "Rate", "Amount"],
+        table_rows=rows or [["(No line items)", "", "", "", "", ""]],
+        col_widths=[32, 11, 10, 9, 14, 16],
+        totals_lines=totals,
+        terms=quot.terms,
+        company_name=company_name,
+        custom_banner=custom_banner,
+        supplier_lines=resolve_supplier_tax_details(db, lead.company_id),
+        branding=load_branding_assets(db, lead.company_id),
+    )
+    return Response(content=pdf, media_type="application/pdf", headers={
+        "Content-Disposition": f'inline; filename="{pdf_filename(quot.qt_no or "quotation")}"'})
+
 
 @router.get("/leads/{lead_id}/quotations", response_model=List[QuotationResponse])
 def get_quotations(lead_id: uuid.UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):

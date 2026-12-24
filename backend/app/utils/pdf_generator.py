@@ -615,7 +615,7 @@ def generate_document_pdf(
     y -= 22
 
     # ── Party and document details, in two columns ──
-    LEFT_KEYS = ("party", "project", "recipient", "place of supply", "vendor", "client", "supplier", "bill to", "ship to")
+    LEFT_KEYS = ("party", "project", "recipient", "place of supply", "vendor", "client", "supplier", "subcontractor", "bill to", "ship to")
     left_lines = [ln for ln in party_lines if ln.split(":")[0].strip().lower().startswith(LEFT_KEYS)]
     right_lines = [ln for ln in party_lines if ln not in left_lines]
     if not left_lines:

@@ -27,7 +27,7 @@ class RFQItemCreate(BaseModel):
 class RFQCreateRequest(BaseModel):
     company_id: UUID
     project_id: UUID
-    rfq_number: str
+    rfq_number: str = ""
     items: List[RFQItemCreate]
     valid_until: Optional[datetime] = None
     notes: Optional[str] = None
@@ -102,11 +102,20 @@ class ComparisonRow(BaseModel):
 
 # --- Endpoints ---
 
+def _generate_rfq_number(db: Session, company_id: UUID) -> str:
+    """Running RFQ-#### sequence, like purchase orders."""
+    count = db.query(RFQ).filter(RFQ.company_id == company_id).count() + 1
+    while db.query(RFQ).filter(RFQ.company_id == company_id, RFQ.rfq_number == f"RFQ-{count:04d}").first():
+        count += 1
+    return f"RFQ-{count:04d}"
+
+
 @router.post("/rfq", response_model=RFQResponse, status_code=201)
 def create_rfq(req: RFQCreateRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     get_company_membership(db, current_user, req.company_id)
     verify_project_in_company(db, req.project_id, req.company_id)
     require_permission(db, current_user, req.company_id, "procurement:edit")
+    req.rfq_number = req.rfq_number.strip() or _generate_rfq_number(db, req.company_id)
     existing = db.query(RFQ).filter(
         RFQ.company_id == req.company_id,
         RFQ.rfq_number == req.rfq_number

@@ -187,10 +187,6 @@ export default function RFQWorkspace({ embedded = false, onRaisePO }: { embedded
 
   const handleCreateRFQ = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newRfqNum.trim()) {
-      alert("Please enter an RFQ number.");
-      return;
-    }
     if (newItems.length === 0) {
       alert("Please add at least one line item.");
       return;
@@ -693,13 +689,12 @@ export default function RFQWorkspace({ embedded = false, onRaisePO }: { embedded
             <form onSubmit={handleCreateRFQ} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="text-[10px] uppercase font-bold text-muted block mb-1">RFQ Number *</label>
+                  <label className="text-[10px] uppercase font-bold text-muted block mb-1">RFQ Number</label>
                   <input
                     type="text"
-                    required
                     value={newRfqNum}
                     onChange={(e) => setNewRfqNum(e.target.value)}
-                    placeholder="e.g. RFQ-2026-001"
+                    placeholder="Leave blank for the next number"
                     className="w-full bg-input border border-border-custom rounded-md px-3 py-2 text-xs text-foreground outline-none font-sans"
                   />
                 </div>
@@ -763,7 +758,11 @@ export default function RFQWorkspace({ embedded = false, onRaisePO }: { embedded
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <div className="sm:col-span-2">
                         <label className="text-[9px] text-muted font-bold block mb-1">Material Name *</label>
-                        <select
+                        <input
+                          type="text"
+                          list="rfq-materials"
+                          autoComplete="off"
+                          placeholder="Type a name, or pick from your library"
                           value={item.material_name}
                           onChange={(e) => {
                             const updated = [...newItems];
@@ -774,21 +773,10 @@ export default function RFQWorkspace({ embedded = false, onRaisePO }: { embedded
                           }}
                           required
                           className="w-full bg-input border border-border-custom rounded p-1.5 text-foreground text-xs"
-                        >
-                          <option value="">Select Material</option>
-                          {materials.map((m) => (
-                            <option key={m.id} value={m.name}>
-                              {m.name}
-                            </option>
-                          ))}
-                        </select>
-                        {materials.length === 0 && (
-                          <FieldHint
-                            text="No materials yet. Add one in Library."
-                            href={`/c/${companyId}/d/library`}
-                            linkLabel="Go to Library"
-                          />
-                        )}
+                        />
+                        <datalist id="rfq-materials">
+                          {materials.map((m) => <option key={m.id} value={m.name} />)}
+                        </datalist>
                       </div>
 
                       <div>

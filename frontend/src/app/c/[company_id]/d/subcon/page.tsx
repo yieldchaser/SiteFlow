@@ -5,7 +5,7 @@ import React, { useState, useEffect } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useProject } from "@/context/ProjectContext";
 import { getApiHost, readErrorDetail, detailToMessage} from "@/lib/api";
-import { authHeaders, formatLabel, todayLocalISO, toLocalISODate, formatDate } from "@/lib/siteflow";
+import { authHeaders, downloadWithAuth, formatLabel, todayLocalISO, toLocalISODate, formatDate } from "@/lib/siteflow";
 import Icon from "@/components/marketing/Icon";
 import SubconPerformance from "@/components/SubconPerformance";
 import { isMissingOrDemoTenant, redirectToLogin } from "@/lib/company-guard";
@@ -893,7 +893,15 @@ export default function SubconPage() {
                             </Badge>
                           </td>
                           <td className="px-4 py-3 text-right">
-                            {live ? (
+                            <div className="flex items-center justify-end gap-1">
+                              <button
+                                onClick={() => downloadWithAuth(`/billing/work-orders/${wo.id}/pdf`, "work-order.pdf").catch(() => alert("Could not download the PDF. Please try again."))}
+                                className="px-2 py-1 rounded border border-border-custom text-[11px] font-semibold text-foreground hover:bg-elevated cursor-pointer"
+                                title="Download this work order as a PDF"
+                              >
+                                PDF
+                              </button>
+                            {live && (
                               <div className="flex items-center justify-end gap-1">
                                 {left > 0.005 && (
                                   <a
@@ -926,9 +934,8 @@ export default function SubconPage() {
                                   <Icon name="close" className="w-4 h-4" />
                                 </button>
                               </div>
-                            ) : (
-                              <span className="text-[10px] text-muted">—</span>
                             )}
+                            </div>
                           </td>
                         </tr>
                         );

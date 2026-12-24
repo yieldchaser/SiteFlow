@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import UnitInput from "@/components/UnitInput";
 import { useParams } from "next/navigation";
 import Link from "next/link";
-import { getApi, authHeaders, resolveCompanyId, fmtINR, formatDate, formatLabel, toLocalISODate, todayLocalISO } from "@/lib/siteflow";
+import { getApi, authHeaders, downloadWithAuth, resolveCompanyId, fmtINR, formatDate, formatLabel, toLocalISODate, todayLocalISO } from "@/lib/siteflow";
 import { readErrorDetail } from "@/lib/api";
 import { useCompanySettings } from "@/context/CompanySettingsContext";
 import PageShell from "@/components/layout/PageShell";
@@ -1220,6 +1220,13 @@ export default function CRMPage() {
                     </td>
                     <td className="px-3 py-2 text-right">
                       <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => downloadWithAuth(`/crm/quotations/${q.id}/pdf`, "quotation.pdf").catch(() => alert("Could not download the PDF. Please try again."))}
+                          className="border border-border-custom text-foreground rounded px-2.5 py-1 text-xs font-bold hover:bg-elevated transition-all cursor-pointer"
+                        >
+                          PDF
+                        </button>
                         {q.status === "converted" ? (
                           <Link
                             href={`/c/${companyId}/d/billing`}
