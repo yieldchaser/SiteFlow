@@ -99,10 +99,9 @@ export default function DashboardPage() {
   const companyId = params?.company_id as string;
 
   const [activeProject, setActiveProject] = useState("d0000000-0000-0000-0000-000000000001");
-  // Last time vouchers were imported into Tally (Tally page: download, import,
-  // mark done). The header button used to call an automatic sync the server
-  // removed, so it always said "Sync Failed".
-  const [tallyLastSync, setTallyLastSync] = useState<string | null | undefined>(undefined);
+  // Tally books brought into SiteFlow: how many vouchers, and when last.
+  // null = this role may not see the books, or they could not be loaded.
+  const [tallyBooks, setTallyBooks] = useState<{ vouchers: number; updated: string | null } | null | undefined>(undefined);
   // Parties in SiteFlow (most come from the Tally masters import). Lets the
   // badge say masters are in even when no vouchers have gone back yet.
   const [partyCount, setPartyCount] = useState<number | null>(null);
@@ -395,14 +394,13 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (!companyId) return;
-    fetch(`${getApiHost()}/apis/v3/tally/sync-logs?company_id=${companyId}`, { headers: authHeaders() })
-      .then((r) => (r.ok ? r.json() : []))
-      .then((logs: { marked_synced_at?: string | null }[]) => {
-        const done = (Array.isArray(logs) ? logs : []).map((l) => l.marked_synced_at).filter(Boolean) as string[];
-        done.sort();
-        setTallyLastSync(done.length ? done[done.length - 1] : null);
+    fetch(`${getApiHost()}/apis/v3/tally/books/summary?company_id=${companyId}`, { headers: authHeaders() })
+      .then((r) => { if (!r.ok) throw new Error("books"); return r.json(); })
+      .then((rows: { vouchers: number; ledgers_updated?: string | null }[]) => {
+        const dates = rows.map((x) => x.ledgers_updated).filter(Boolean).sort() as string[];
+        setTallyBooks({ vouchers: rows.reduce((n, x) => n + x.vouchers, 0), updated: dates[dates.length - 1] ?? null });
       })
-      .catch(() => setTallyLastSync(null));
+      .catch(() => setTallyBooks(null));
   }, [companyId]);
 
   useEffect(() => {
@@ -488,16 +486,21 @@ export default function DashboardPage() {
         >
           <div className="flex items-center gap-3">
             <a
-              href={`/c/${companyId}/d/integrations/tally`}
+              href={`/c/${companyId}/d/finance?tab=books`}
               className="flex items-center gap-2 px-3 py-1 rounded-full bg-elevated border border-border-custom text-xs text-muted hover:text-foreground"
-              title="Open Tally to sync SiteFlow bills and payments as vouchers (party masters already imported separately)"
+              title="Open your Tally books in Finance"
             >
-              <span className={`h-2 w-2 rounded-full ${tallyLastSync || partyCount ? "bg-success" : "bg-muted"}`} />
+              <span className={`h-2 w-2 rounded-full ${tallyBooks?.vouchers || partyCount ? "bg-success" : "bg-muted"}`} />
               <span>
                 Tally:{" "}
-                {partyCount ? `${partyCount.toLocaleString("en-IN")} parties imported` : "masters not imported"}
-                {" · "}
-                {tallyLastSync === undefined ? "..." : tallyLastSync ? `vouchers synced ${formatDate(tallyLastSync)}` : "vouchers not synced yet"}
+                {partyCount ? `${partyCount.toLocaleString("en-IN")} parties` : "no parties yet"}
+                {tallyBooks === undefined
+                  ? " · Loading..."
+                  : tallyBooks
+                    ? tallyBooks.vouchers
+                      ? ` · ${tallyBooks.vouchers.toLocaleString("en-IN")} vouchers${tallyBooks.updated ? ` · updated ${formatDate(tallyBooks.updated)}` : ""}`
+                      : " · no vouchers yet"
+                    : ""}
               </span>
             </a>
           </div>

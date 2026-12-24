@@ -2698,7 +2698,7 @@ export default function FinancePage() {
                       onClick={() => router.push(`/c/${companyId}/d/integrations/tally`)}
                       className="text-xs font-bold px-3 py-1.5 rounded-md bg-elevated border border-border-custom hover:bg-card text-foreground cursor-pointer inline-flex items-center gap-1.5"
                     >
-                      <Icon name="settings" className="w-3.5 h-3.5" /> Desktop Agents & Mappings
+                      <Icon name="settings" className="w-3.5 h-3.5" /> Tally Import & Ledger Names
                     </button>
                     {tallyConn ? (
                       <button onClick={openTallySetup} className="text-xs font-bold px-3 py-1.5 rounded-md border border-border-custom hover:bg-elevated cursor-pointer">Edit Connection</button>

@@ -14,15 +14,6 @@ import { Badge } from "@/components/ui/Badge";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { TableSkeleton } from "@/components/ui/Skeleton";
 
-interface TallyAgent {
-  id: string;
-  company_id: string;
-  machine_label: string;
-  auth_key: string;
-  status: string;
-  created_at: string;
-}
-
 interface BankMapping {
   id: string;
   company_id: string;
@@ -59,7 +50,7 @@ export default function TallyIntegrationPage() {
     }
   }, [companyId]);
 
-  const [tab, setTab] = useState<"agents" | "bank_mappings" | "ledger_mappings" | "sync_history" | "import_masters">("agents");
+  const [tab, setTab] = useState<"bank_mappings" | "ledger_mappings" | "sync_history" | "import_masters">("import_masters");
 
   // Ledger mappings state
   const [purchaseLedger, setPurchaseLedger] = useState("Purchase A/c");
@@ -72,15 +63,6 @@ export default function TallyIntegrationPage() {
   const [ledgerMapId, setLedgerMapId] = useState<string | null>(null);
   const [salesMapId, setSalesMapId] = useState<string | null>(null);
   const [connId, setConnId] = useState<string | null>(null);
-
-  // Agents state
-  const [agents, setAgents] = useState<TallyAgent[]>([]);
-  const [agentsLoading, setAgentsLoading] = useState(false);
-  const [showAgentModal, setShowAgentModal] = useState(false);
-  const [agentForm, setAgentForm] = useState({
-    machine_label: "",
-    auth_key: "",
-  });
 
   // Bank mappings state
   const [bankMappings, setBankMappings] = useState<BankMapping[]>([]);
@@ -138,25 +120,6 @@ export default function TallyIntegrationPage() {
   const showToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(""), 3500);
-  };
-
-  const fetchAgents = async () => {
-    if (!companyId) return;
-    setAgentsLoading(true);
-    try {
-      const res = await fetch(`${getApiHost()}/apis/v3/tally/agents?company_id=${companyId}`, { headers: authHeaders() });
-      if (res.ok) {
-        const data = await res.json();
-        setAgents(Array.isArray(data) ? data : []);
-      } else {
-        setAgents([]);
-      }
-    } catch (e) {
-      console.error("Failed to load Tally agents", e);
-      setAgents([]);
-    } finally {
-      setAgentsLoading(false);
-    }
   };
 
   const fetchBankMappings = async () => {
@@ -335,62 +298,10 @@ export default function TallyIntegrationPage() {
   };
 
   useEffect(() => {
-    if (tab === "agents") fetchAgents();
-    else if (tab === "bank_mappings") fetchBankMappings();
+    if (tab === "bank_mappings") fetchBankMappings();
     else if (tab === "ledger_mappings") fetchGeneralLedgers();
     else if (tab === "sync_history") fetchSyncData();
   }, [companyId, tab]);
-
-  const handleRegisterAgent = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!agentForm.machine_label.trim() || !agentForm.auth_key.trim()) {
-      alert("Please provide machine label and authentication key");
-      return;
-    }
-    try {
-      const res = await fetch(`${getApiHost()}/apis/v3/tally/agents`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...(authHeaders() || {}) },
-        body: JSON.stringify({
-          company_id: companyId,
-          machine_label: agentForm.machine_label.trim(),
-          auth_key: agentForm.auth_key.trim(),
-        }),
-      });
-      if (res.ok) {
-        setShowAgentModal(false);
-        setAgentForm({ machine_label: "", auth_key: "" });
-        showToast("Tally Desktop Agent registered successfully");
-        fetchAgents();
-      } else {
-        const err = await readErrorDetail(res);
-        alert(err || "Failed to register agent");
-      }
-    } catch (e) {
-      console.error(e);
-      alert("Failed to register agent");
-    }
-  };
-
-  const handleDeleteAgent = async (agentId: string) => {
-    if (!confirm("Remove this Tally desktop agent?")) return;
-    try {
-      const res = await fetch(`${getApiHost()}/apis/v3/tally/agents/${agentId}`, {
-        method: "DELETE",
-        headers: authHeaders() || {},
-      });
-      if (res.ok) {
-        setAgents(prev => prev.filter(a => a.id !== agentId));
-        showToast("Tally agent removed successfully");
-      } else {
-        const err = await readErrorDetail(res);
-        alert(err || "Failed to remove agent");
-      }
-    } catch (e) {
-      console.error(e);
-      alert("Error removing agent");
-    }
-  };
 
   const handleDeleteBankMapping = async (mapId: string) => {
     if (!confirm("Delete this bank mapping?")) return;
@@ -472,29 +383,14 @@ export default function TallyIntegrationPage() {
     }
   };
 
-  const generateAuthKey = () => {
-    const randomKey = "SF_TALLY_" + Math.random().toString(36).substring(2, 10).toUpperCase() + "_" + Date.now().toString().slice(-4);
-    setAgentForm(prev => ({ ...prev, auth_key: randomKey }));
-  };
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden font-sans">
       <PageHeader
         title="Tally Prime ERP Integration"
-        subtitle="Desktop agent connectors, bank ledger mappings, and voucher export queue management"
+        subtitle="Bring parties in from Tally, match ledger names, and send SiteFlow bills and payments to Tally"
       >
         <div className="flex items-center gap-2">
-          {tab === "agents" && (
-            <button
-              onClick={() => {
-                generateAuthKey();
-                setShowAgentModal(true);
-              }}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 bg-primary text-white text-xs font-bold rounded-lg hover:bg-primary/95 transition-all cursor-pointer"
-            >
-              + Register Desktop Agent
-            </button>
-          )}
           {tab === "bank_mappings" && (
             <button
               onClick={() => setShowBankModal(true)}
@@ -517,11 +413,10 @@ export default function TallyIntegrationPage() {
       <div className="px-6 py-2 border-b border-border-custom bg-card shrink-0 overflow-x-auto">
         <SegmentedTabs
           tabs={[
-            { id: "agents", label: "Desktop Agents", icon: <Icon name="computer" className="w-3.5 h-3.5" /> },
+            { id: "import_masters", label: "Import from Tally", icon: <Icon name="inbox" className="w-3.5 h-3.5" /> },
             { id: "bank_mappings", label: "Bank Mappings", icon: <Icon name="bank" className="w-3.5 h-3.5" /> },
             { id: "ledger_mappings", label: "Ledger & Expense Mappings", icon: <Icon name="settings" className="w-3.5 h-3.5" /> },
             { id: "sync_history", label: "Export Queue & Sync History", icon: <Icon name="receipt" className="w-3.5 h-3.5" /> },
-            { id: "import_masters", label: "Import from Tally", icon: <Icon name="inbox" className="w-3.5 h-3.5" /> },
           ]}
           activeTab={tab}
           onChange={(t) => setTab(t as any)}
@@ -533,93 +428,6 @@ export default function TallyIntegrationPage() {
           <div className="mb-4 p-3 bg-success/10 border border-success/20 text-success text-xs rounded-lg font-semibold flex items-center justify-between">
             <span>{toastMessage}</span>
             <button onClick={() => setToastMessage("")}><Icon name="close" className="w-4 h-4" /></button>
-          </div>
-        )}
-
-        {/* ── AGENTS TAB ── */}
-        {tab === "agents" && (
-          <div className="space-y-6">
-            <div className="bg-card border border-border-custom rounded-xl p-5">
-              <div className="flex items-center justify-between mb-4">
-                <div>
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-foreground">On-Premise Desktop Agents</h3>
-                  <p className="text-[10px] text-muted">Local background sync services communicating with Tally Prime on port 9000</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={fetchAgents}
-                  className="px-3 py-1.5 bg-elevated hover:bg-card border border-border-custom text-foreground rounded text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
-                >
-                  <Icon name="refresh" className="w-3.5 h-3.5" /> Refresh
-                </button>
-              </div>
-
-              {agentsLoading ? (
-                <TableSkeleton rows={4} cols={5} />
-              ) : agents.length === 0 ? (
-                <EmptyState
-                  title="No Tally Desktop Agents registered"
-                  description="Register an on-premise agent instance installed on your accounting workstation or server."
-                  action={{
-                    label: "+ Register Desktop Agent",
-                    onClick: () => {
-                      generateAuthKey();
-                      setShowAgentModal(true);
-                    },
-                  }}
-                />
-              ) : (
-                <div className="border border-border-custom rounded-lg overflow-hidden">
-                  <table className="w-full text-xs text-left">
-                    <thead className="bg-elevated border-b border-border-custom text-muted text-[10px] uppercase font-bold tracking-wider">
-                      <tr>
-                        <th className="px-4 py-3">Machine Label</th>
-                        <th className="px-4 py-3">Auth Key</th>
-                        <th className="px-4 py-3">Status</th>
-                        <th className="px-4 py-3">Registered At</th>
-                        <th className="px-4 py-3 text-center">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border-custom/40">
-                      {agents.map((ag) => (
-                        <tr key={ag.id} className="hover:bg-elevated/40 transition-colors">
-                          <td className="px-4 py-3 font-semibold text-foreground">{ag.machine_label}</td>
-                          <td className="px-4 py-3 font-mono text-muted text-[11px]">{ag.auth_key}</td>
-                          <td className="px-4 py-3">
-                            <Badge tone={ag.status === "active" ? "success" : "neutral"} className="font-bold">
-                              {formatLabel(ag.status)}
-                            </Badge>
-                          </td>
-                          <td className="px-4 py-3 text-muted">
-                            {ag.created_at ? new Date(ag.created_at).toLocaleString("en-IN") : "—"}
-                          </td>
-                          <td className="px-4 py-3 text-center">
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteAgent(ag.id)}
-                              className="px-2.5 py-1 rounded bg-elevated hover:bg-danger/10 hover:text-danger hover:border-danger/20 border border-border-custom text-muted text-xs font-medium transition-all cursor-pointer inline-flex items-center gap-1"
-                              title="Remove agent"
-                            >
-                              <Icon name="trash" className="w-3 h-3" /> Remove
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-
-            <div className="bg-card border border-border-custom rounded-xl p-5 space-y-2">
-              <h4 className="text-xs font-bold text-foreground">Desktop Agent Setup Guide</h4>
-              <ol className="text-xs text-muted space-y-1.5 list-decimal pl-4">
-                <li>Install the SiteFlow Tally Agent utility on the Windows PC hosting Tally Prime.</li>
-                <li>Ensure Tally Prime is running with ODBC/XML Server enabled on default port 9000.</li>
-                <li>Copy the generated Auth Key from the registered agent and paste it into the agent config.</li>
-                <li>The agent will automatically pull approved vouchers and push ledger balances.</li>
-              </ol>
-            </div>
           </div>
         )}
 
@@ -928,71 +736,6 @@ export default function TallyIntegrationPage() {
                   </table>
                 </div>
               )}
-            </div>
-          </div>
-        )}
-
-        {/* ── Register Agent Modal ── */}
-        {showAgentModal && (
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4" onClick={() => setShowAgentModal(false)}>
-            <div className="max-h-[calc(100dvh-2rem)] overflow-y-auto bg-card border border-border-custom rounded-xl w-full max-w-md p-6 relative overflow-hidden" onClick={e => e.stopPropagation()}>
-              <div className="flex justify-between items-start pb-3 border-b border-border-custom">
-                <div>
-                  <h3 className="text-xs font-bold text-foreground uppercase tracking-wider">Register Tally Desktop Agent</h3>
-                  <p className="text-[10px] text-muted mt-0.5">Connect an on-premise sync agent</p>
-                </div>
-                <button onClick={() => setShowAgentModal(false)} className="text-muted hover:text-foreground cursor-pointer"><Icon name="close" className="w-5 h-5" /></button>
-              </div>
-
-              <form onSubmit={handleRegisterAgent} className="space-y-3 my-4 text-xs">
-                <div>
-                  <label className="text-[10px] text-muted uppercase font-bold block mb-1">Machine Label / Computer Name*</label>
-                  <input
-                    type="text"
-                    required
-                    value={agentForm.machine_label}
-                    onChange={(e) => setAgentForm({ ...agentForm, machine_label: e.target.value })}
-                    placeholder="e.g. ACCOUNTS-DESKTOP-01"
-                    className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground focus:outline-none focus:border-primary text-xs"
-                  />
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-[10px] text-muted uppercase font-bold">Authentication Key*</label>
-                    <button
-                      type="button"
-                      onClick={generateAuthKey}
-                      className="text-[10px] text-primary hover:underline font-bold"
-                    >
-                      Generate New Key
-                    </button>
-                  </div>
-                  <input
-                    type="text"
-                    required
-                    value={agentForm.auth_key}
-                    onChange={(e) => setAgentForm({ ...agentForm, auth_key: e.target.value })}
-                    className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground focus:outline-none focus:border-primary text-xs font-mono"
-                  />
-                </div>
-
-                <div className="pt-2 flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowAgentModal(false)}
-                    className="px-4 py-2 rounded-lg border border-border-custom text-muted hover:text-foreground text-xs font-semibold"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-4 py-2 bg-primary text-white font-bold rounded-lg text-xs hover:bg-primary/95 transition-all"
-                  >
-                    Register Agent
-                  </button>
-                </div>
-              </form>
             </div>
           </div>
         )}
