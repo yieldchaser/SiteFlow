@@ -17,6 +17,7 @@ from app.models import (
 )
 from app.permissions import (
     DEFAULT_ROLE_PRESETS,
+    SELF_ONLY_KEY,
     validate_permissions,
     default_view_permissions,
 )
@@ -259,6 +260,7 @@ DEFAULT_ROLES = [
     "Manager",
     "Supervisor",
     "Viewer",
+    "Worker",
 ]
 
 
@@ -570,6 +572,14 @@ def update_role_permissions(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"The {role.role_name} role must retain full access (all=true) and cannot be restricted.",
         )
+    # Without this lock, unticking one box would open the console to every worker.
+    if role.role_name == "Worker" and (role.permissions or {}).get(SELF_ONLY_KEY) is True:
+        granted = {k for k, v in payload.permissions.items() if v}
+        if granted != {SELF_ONLY_KEY}:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="The Worker role only opens a person's own attendance and leave page. For more access, give them another role.",
+            )
     membership = get_company_membership(db, current_user, role.company_id)
     caller_role_perms: dict = {}
     if membership.role_id is not None:

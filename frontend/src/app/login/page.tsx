@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import { getApiHost, detailToMessage} from "@/lib/api";
-import { getApi, persistAuth } from "@/lib/siteflow";
+import { authHeaders, getApi, persistAuth } from "@/lib/siteflow";
 import { getFirebaseAuth, isFirebaseConfigured } from "@/lib/firebase";
 import {
   RecaptchaVerifier,
@@ -148,8 +148,18 @@ export default function LoginPage() {
       : `/c/${companyId}/d/home`;
   };
 
-  const pickCompany = (companyId: string) => {
+  const pickCompany = async (companyId: string) => {
     localStorage.setItem("company_id", companyId);
+    // Get a session for the company they picked; sign-in may have chosen another.
+    try {
+      const res = await fetch(`${getApiHost()}/apis/v3/auth/switch-company/${companyId}`, {
+        method: "POST",
+        headers: authHeaders(),
+      });
+      if (res.ok) persistAuth(await res.json());
+    } catch {
+      /* the session they already have still opens the company */
+    }
     window.location.href = `/c/${companyId}/d/home`;
   };
 

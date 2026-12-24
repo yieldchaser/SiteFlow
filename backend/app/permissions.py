@@ -68,7 +68,12 @@ GLOBAL_CAPABILITY_KEYS = {
     "team:manage",       # add/remove members, assign roles
     "payroll:run",       # run payroll
     "data:delete",       # destructive deletes across modules
+    "self:only",         # locks the login to its own page (see is_self_only)
 }
+
+# Unlike every other key this one takes access away: whoever holds it can open
+# only their own attendance and leave page, whatever else is ticked.
+SELF_ONLY_KEY = "self:only"
 
 # Superuser flag: bypasses every permission check.
 SUPERUSER_KEY = "all"
@@ -94,6 +99,14 @@ def has_permission(perms: Optional[Dict], key: str) -> bool:
     if not perms:
         return False
     return bool(perms.get(SUPERUSER_KEY) is True or perms.get(key) is True)
+
+
+def is_self_only(perms: Optional[Dict], priority_type: Optional[str]) -> bool:
+    """True for a worker login, which may use only its own attendance and leave
+    page. Partners and full-access roles are never workers."""
+    if priority_type == "partner" or not perms or perms.get(SUPERUSER_KEY) is True:
+        return False
+    return perms.get(SELF_ONLY_KEY) is True
 
 
 def has_module_access(perms: Optional[Dict], module: str) -> bool:
@@ -246,6 +259,7 @@ DEFAULT_ROLE_PRESETS: Dict[str, Dict] = {
     "Client": _preset(*_client_grants()),
     "Sub Contractor": _preset(*_subcontractor_grants()),
     "Viewer": _preset(*_viewer_grants()),
+    "Worker": {SELF_ONLY_KEY: True},
 }
 
 # D7 (R2-073/R2-113/R2-169) fallback grant set: roles whose name matches no

@@ -1,5 +1,5 @@
 from fastapi import Depends, FastAPI, HTTPException, Request
-from app.auth import enforce_project_scope
+from app.auth import enforce_project_scope, enforce_self_only
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -573,7 +573,8 @@ app = FastAPI(
     version="3.0.0",
     lifespan=lifespan,
     # Members limited to some projects cannot reach any other project's data.
-    dependencies=[Depends(enforce_project_scope)],
+    # Worker logins reach only their own attendance and leave page.
+    dependencies=[Depends(enforce_self_only), Depends(enforce_project_scope)],
 )
 
 # Rate limiting (slowapi). The limiter instance itself lives in app.rate_limit so
@@ -718,6 +719,8 @@ from app.routers import zoho_books as zoho_books_router
 app.include_router(zoho_books_router.router, prefix="/apis/v3")
 from app.routers import public_leads as public_leads_router
 app.include_router(public_leads_router.router, prefix="/apis/v3")
+from app.routers import self_service as self_service_router
+app.include_router(self_service_router.router, prefix="/apis/v3")
 
 @app.api_route("/apis/v3/{unmatched_path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
 def api_v3_not_found(unmatched_path: str):

@@ -56,6 +56,7 @@ export const GLOBAL_CAPABILITY_KEYS = [
   "team:manage", // add/remove members, assign roles
   "payroll:run", // run payroll
   "data:delete", // destructive deletes across modules
+  "self:only", // locks the login to its own attendance and leave page
 ] as const;
 
 // Display labels for the sidebar / matrix.
@@ -91,6 +92,7 @@ export const GLOBAL_CAPABILITY_LABELS: Record<string, string> = {
   "team:manage": "Team — add / remove members, assign roles",
   "payroll:run": "Payroll — run payroll",
   "data:delete": "Data — destructive deletes across modules",
+  "self:only": "Worker login: opens only their own attendance and leave page, whatever else is ticked",
 };
 
 // Roles that are locked to full access and may never be restricted (mirrors
@@ -119,6 +121,15 @@ export function hasPermission(
   if (!perms) return false;
   if (perms[SUPERUSER_KEY] === true) return true;
   return perms[key] === true;
+}
+
+/** A worker's login: only their own page. Mirrors is_self_only on the server. */
+export function isSelfOnly(
+  perms: PermissionDict | null | undefined,
+  priorityType: string | null | undefined
+): boolean {
+  if (priorityType === "partner" || !perms || perms[SUPERUSER_KEY] === true) return false;
+  return perms["self:only"] === true;
 }
 
 // Per-module action rows for the matrix editor.

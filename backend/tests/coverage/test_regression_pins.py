@@ -842,7 +842,7 @@ def test_pin_R2_208_safety_attendee_count_guard():
 
 def test_pin_R2_402_po_pdf_received_header():
     src = _read("app/routers/procurement.py")
-    assert 'table_headers = ["Material", "Qty", "Unit", "Rate", "Tax%", "Amount", "Received"]' in src, "R2-402 PO-PDF Received header regressed"
+    assert 'table_headers = ["Material", "Qty", "Unit", "Rate", "GST %", "Amount", "Received"]' in src, "R2-402 PO-PDF Received header regressed"
 
 
 def test_pin_R2_420_finance_abs_balance_and_project_name():

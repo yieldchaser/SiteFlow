@@ -900,9 +900,14 @@ class CreditNote(Base):
 class StaffEmployee(Base):
     """Master record for each staff member employed under a company/project."""
     __tablename__ = "staff_employees"
+    __table_args__ = (
+        Index("ux_staff_employees_company_user", "company_id", "user_id", unique=True),
+    )
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False)
     project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=True)
+    # The login this person signs in with to mark their own attendance and leave.
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     name = Column(String(255), nullable=False)
     employee_code = Column(String(50), nullable=True)
     # User ID enrolled on the site biometric device (ZKTeco/eSSL "PIN").

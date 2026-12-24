@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
 from app import models
-from app.permissions import has_permission, has_module_access, VIEWER_GRANTS
+from app.permissions import has_permission, has_module_access, is_self_only, VIEWER_GRANTS
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/token", auto_error=False)
 
@@ -115,8 +115,49 @@ def set_rls_context(
 ) -> None:
     _set_rls_session_context(db, current_user.id)
 
-def get_company_membership(db: Session, user: models.User, company_id: uuid.UUID) -> models.CompanyTeam:
-    """Verify the user actually belongs to the given company; raise 403 otherwise."""
+# ── Worker logins ─────────────────────────────────────────────────────────────
+#
+# A member whose role holds `self:only` may use their own attendance and leave
+# page and nothing else in that company. Every membership check below refuses
+# them, and enforce_self_only refuses them app-wide for endpoints that resolve
+# access some other way. Anything not listed here is refused, so a new endpoint
+# is closed to workers until someone opens it on purpose.
+_SELF_ONLY_ENDPOINTS = {
+    "app.routers.auth": {
+        "get_me", "get_my_permissions", "my_companies", "switch_company", "logout",
+        "resolve_company", "accept_invite",
+    },
+    "app.routers.self_service": {"my_page", "punch_myself", "apply_for_leave", "withdraw_my_leave"},
+    "app.main": {"read_root", "health_check"},
+}
+
+
+def _self_only_may_call(request: Optional[Request]) -> bool:
+    endpoint = request.scope.get("endpoint") if request is not None else None
+    names = _SELF_ONLY_ENDPOINTS.get(getattr(endpoint, "__module__", "") or "", ())
+    return getattr(endpoint, "__name__", "") in names
+
+
+def _self_only_refusal() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Your login can only open your own attendance and leave page.",
+    )
+
+
+def is_self_only_member(db: Session, membership: Optional[models.CompanyTeam]) -> bool:
+    if membership is None or membership.role_id is None or membership.priority_type == "partner":
+        return False
+    role = db.get(models.CompanyRole, membership.role_id)
+    return role is not None and is_self_only(role.permissions, membership.priority_type)
+
+
+def get_company_membership(
+    db: Session, user: models.User, company_id: uuid.UUID, allow_self_only: bool = False
+) -> models.CompanyTeam:
+    """Verify the user actually belongs to the given company; raise 403 otherwise.
+
+    Worker logins are refused too unless the caller passes allow_self_only."""
     membership = db.query(models.CompanyTeam).filter(
         models.CompanyTeam.user_id == user.id,
         models.CompanyTeam.company_id == company_id,
@@ -126,6 +167,8 @@ def get_company_membership(db: Session, user: models.User, company_id: uuid.UUID
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User is not a member of the requested company",
         )
+    if not allow_self_only and is_self_only_member(db, membership):
+        raise _self_only_refusal()
     return membership
 
 
@@ -282,13 +325,18 @@ def scope_projects(query, db: Session, user: models.User, company_id: uuid.UUID,
 
 
 def _project_ids_in_request(request: Request, body) -> list:
+    return _ids_in_request(request, body, "project_id")
+
+
+def _ids_in_request(request: Request, body, key: str) -> list:
+    """Every id sent under `key` in the path, the query or the JSON body."""
     found = []
-    raw = request.path_params.get("project_id")
+    raw = request.path_params.get(key)
     if raw:
         found.append(raw)
-    found += request.query_params.getlist("project_id")
-    if isinstance(body, dict) and body.get("project_id"):
-        found.append(body["project_id"])
+    found += request.query_params.getlist(key)
+    if isinstance(body, dict) and body.get(key):
+        found.append(body[key])
     out = []
     for value in found:
         try:
@@ -330,6 +378,47 @@ async def enforce_project_scope(request: Request, db: Session = Depends(get_db))
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="This project is not one of yours. Ask your company owner or admin to add you to it.",
             )
+
+
+async def enforce_self_only(request: Request, db: Session = Depends(get_db)) -> None:
+    """App-wide guard for worker logins. Someone who is a worker in every company
+    they belong to can reach only _SELF_ONLY_ENDPOINTS. Someone who is a worker in
+    one company and staff in another is refused only what belongs to the first."""
+    if _self_only_may_call(request):
+        return
+    header = request.headers.get("authorization") or ""
+    if not header.lower().startswith("bearer "):
+        return
+    try:
+        payload = jwt.decode(header[7:], settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        user_id = uuid.UUID(str(payload.get("sub")))
+    except (JWTError, ValueError, TypeError):
+        return
+    rows = (
+        db.query(models.CompanyTeam.company_id, models.CompanyTeam.priority_type, models.CompanyRole.permissions)
+        .outerjoin(models.CompanyRole, models.CompanyRole.id == models.CompanyTeam.role_id)
+        .filter(models.CompanyTeam.user_id == user_id)
+        .all()
+    )
+    locked = {cid for cid, priority, perms in rows if is_self_only(perms, priority)}
+    if not locked:
+        return
+    if len(locked) == len(rows):
+        raise _self_only_refusal()
+
+    body = None
+    if request.method in ("POST", "PUT", "PATCH") and "application/json" in (request.headers.get("content-type") or ""):
+        try:
+            body = await request.json()
+        except Exception:
+            body = None
+    if locked & set(_ids_in_request(request, body, "company_id")):
+        raise _self_only_refusal()
+    project_ids = _ids_in_request(request, body, "project_id")
+    if project_ids and db.query(models.Project.id).filter(
+        models.Project.id.in_(project_ids), models.Project.company_id.in_(list(locked))
+    ).first():
+        raise _self_only_refusal()
 
 
 def is_owner_equivalent(db: Session, membership: models.CompanyTeam) -> bool:
@@ -402,7 +491,8 @@ def require_module_view(
 def get_current_active_company_user(
     token: str = Depends(oauth2_scheme),
     current_user: models.User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    request: Request = None,
 ) -> dict:
     # Prefer the company context baked into the JWT; verify the user is actually
     # a member of it rather than blindly grabbing an arbitrary membership row.
@@ -436,6 +526,8 @@ def get_current_active_company_user(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User is not associated with any company team context"
         )
+    if is_self_only_member(db, membership) and not _self_only_may_call(request):
+        raise _self_only_refusal()
 
     # Ensure RLS context is also bound to the db session used for subsequent queries
     # in this request (same transaction, pooler-safe). Already set in get_current_user
@@ -512,6 +604,8 @@ def verify_company_access(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have access to this company",
         )
+    if is_self_only_member(db, membership):
+        raise _self_only_refusal()
     _enforce_module_read(request, db, current_user, company_id)
 
 
@@ -535,6 +629,8 @@ def verify_project_access(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have access to this project",
         )
+    if is_self_only_member(db, membership):
+        raise _self_only_refusal()
     _enforce_module_read(request, db, current_user, project.company_id)
 
 

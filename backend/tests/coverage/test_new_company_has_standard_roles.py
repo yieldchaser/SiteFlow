@@ -23,4 +23,4 @@ def test_create_company_seeds_the_standard_roles(client, db, make_tenant, auth_h
     company = db.query(models.Company).filter(models.Company.name == name).one()
     roles = {r.role_name for r in db.query(models.CompanyRole).filter(models.CompanyRole.company_id == company.id)}
     assert {"Owner", "Site Engineer", "Accountant", "Supervisor", "Viewer"} <= roles
-    assert len(roles) == 11
+    assert len(roles) == 12

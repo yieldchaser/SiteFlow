@@ -4,7 +4,7 @@ import Badge, { type BadgeTone } from "@/components/ui/Badge";
 import { getApiHost, detailToMessage} from "@/lib/api";
 import { authHeaders, formatLabel, todayLocalISO, downloadWithAuth } from "@/lib/siteflow";
 
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { useProject } from "@/context/ProjectContext";
@@ -131,6 +131,7 @@ export default function AttendancePage() {
   // Supervisors mark attendance; only payroll roles see the pay runs.
   const { can, loaded: permsLoaded } = usePermissions();
   const seesPayroll = permsLoaded && can("payroll:view");
+  const canMark = permsLoaded && can("attendance:edit");
   
   const [tab, setTab] = useState<"today" | "payroll">("today");
   const [subTab, setSubTab] = useState<"staff" | "subcon">("staff");
@@ -338,12 +339,22 @@ export default function AttendancePage() {
   const geofenceConfigured = isGeofenceConfigured(projectSettings);
   const geofenceBadge = geofenceConfigured ? strings.gpsActive : (strings.gpsInactive || "Geofence: Not configured");
 
+  // Which site and day the list on screen belongs to. Until the one asked for
+  // arrives the page says it is loading, never that nobody is there or marked.
+  const wanted = `${projectId} ${date}`;
+  const wantedRef = useRef(wanted);
+  const [staffLoadedFor, setStaffLoadedFor] = useState("");
+  const staffLoading = !!projectId && staffLoadedFor !== wanted;
+
   // Load employees and logs
   const fetchEmpsAndLogs = async () => {
+    wantedRef.current = wanted;
+    const stale = () => wantedRef.current !== wanted;
     try {
       const res = await fetch(`${getApiHost()}/apis/v3/hr/employees/${projectId}`, { headers: authHeaders() });
       if (res.ok) {
         const data = await res.json();
+        if (stale()) return;
         setEmployees(data);
         if (data.length > 0 && !selectedEmpId) {
           setSelectedEmpId(data[0].id);
@@ -353,10 +364,13 @@ export default function AttendancePage() {
       const logRes = await fetch(`${getApiHost()}/apis/v3/hr/attendance/${projectId}/${date}`, { headers: authHeaders() });
       if (logRes.ok) {
         const logs = await logRes.json();
+        if (stale()) return;
         setDbLogs(logs);
       }
     } catch (e) {
       console.error("Failed to load employees for punch selection", e);
+    } finally {
+      if (!stale()) setStaffLoadedFor(wanted);
     }
   };
 
@@ -594,6 +608,27 @@ export default function AttendancePage() {
       .filter((l) => !employees.some((e) => String(e.id) === String(l.employee_id)))
       .map((l) => ({ id: String(l.employee_id), name: "Staff from another site", designation: "", log: l })),
   ];
+  // Mark a day by hand, for when nobody punched. Replaces that day's entry.
+  const [markingId, setMarkingId] = useState("");
+  const markDay = async (employeeId: string, status: string) => {
+    setMarkingId(employeeId);
+    try {
+      const res = await fetch(`${getApiHost()}/apis/v3/hr/attendance/manual`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(authHeaders() || {}) },
+        body: JSON.stringify({ employee_id: employeeId, project_id: projectId, attendance_date: date, status }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(detailToMessage(err.detail, "Could not save. Please try again."));
+      }
+      await fetchEmpsAndLogs();
+    } catch {
+      alert("Could not reach the server. Check your internet and try again.");
+    } finally {
+      setMarkingId("");
+    }
+  };
   const markedCount = roster.filter((r) => r.log).length;
   const presentCount = roster.filter((r) => r.log && r.log.status !== "Absent").length;
   const howMarked = (log: any) => {
@@ -702,14 +737,14 @@ export default function AttendancePage() {
                           className="w-full bg-input border border-border-custom text-foreground rounded-lg p-2 text-xs"
                         >
                           {employees.length === 0 ? (
-                            <option>No staff at {siteName} yet</option>
+                            <option>{staffLoading ? "Loading staff…" : `No staff at ${siteName} yet`}</option>
                           ) : (
                             employees.map((emp) => (
                               <option key={emp.id} value={emp.id}>{emp.name} ({(emp.employee_code ?? emp.code) ? (emp.employee_code ?? emp.code) + ", " : ""}{emp.designation || "—"})</option>
                             ))
                           )}
                         </select>
-                        {employees.length === 0 && <FieldHint text="Add staff to this site to punch them in." href={`/c/${companyId}/d/payroll-attendance`} linkLabel="Open Payroll, People" />}
+                        {employees.length === 0 && !staffLoading && <FieldHint text="Add staff to this site to punch them in." href={`/c/${companyId}/d/payroll-attendance`} linkLabel="Open Payroll, People" />}
                       </div>
                       
                       {/* Shift Multiplier presets */}
@@ -768,7 +803,7 @@ export default function AttendancePage() {
                   <div className="bg-card border border-border-custom rounded-lg overflow-hidden">
                     <div className="px-5 py-3 border-b border-border-custom flex flex-wrap items-center justify-between gap-2">
                       <h2 className="text-xs font-bold text-muted uppercase tracking-wider">{strings.workerLog}, {dayLabel}</h2>
-                      {roster.length > 0 && (
+                      {!staffLoading && roster.length > 0 && (
                         <span className="text-[11px] text-muted">{markedCount} of {roster.length} marked · {presentCount} present</span>
                       )}
                     </div>
@@ -782,12 +817,17 @@ export default function AttendancePage() {
                             <th className="text-left px-5 py-3 font-semibold">Shift</th>
                             <th className="text-left px-5 py-3 font-semibold">How marked</th>
                             <th className="text-left px-5 py-3 font-semibold">Status</th>
+                            {canMark && <th className="text-left px-5 py-3 font-semibold">Mark</th>}
                           </tr>
                         </thead>
                         <tbody>
-                          {roster.length === 0 ? (
+                          {staffLoading ? (
                             <tr>
-                              <td colSpan={6} className="p-8">
+                              <td colSpan={canMark ? 7 : 6} className="p-8 text-center text-muted" role="status">Loading staff…</td>
+                            </tr>
+                          ) : roster.length === 0 ? (
+                            <tr>
+                              <td colSpan={canMark ? 7 : 6} className="p-8">
                                 <EmptyState
                                   title={`No staff at ${siteName} yet`}
                                   description="Staff assigned to this site are listed here each day, marked or not. Subcontractor crews are under Labour Contractor."
@@ -810,6 +850,26 @@ export default function AttendancePage() {
                                     ? <Badge tone={STATUS_TONES[r.log.status] || "neutral"}>{formatLabel(r.log.status)}</Badge>
                                     : <Badge tone="neutral">Not marked</Badge>}
                                 </td>
+                                {canMark && (
+                                  <td className="px-5 py-3">
+                                    {employees.some((e) => String(e.id) === r.id) && (
+                                      <select
+                                        aria-label={`Mark ${r.name}`}
+                                        value=""
+                                        disabled={!!markingId}
+                                        onChange={(e) => e.target.value && markDay(r.id, e.target.value)}
+                                        className="bg-input border border-border-custom text-foreground rounded-lg p-2 text-xs"
+                                      >
+                                        <option value="">{markingId === r.id ? "Saving…" : "Mark…"}</option>
+                                        <option value="Present">Present</option>
+                                        <option value="Half Day">Half Day</option>
+                                        <option value="Absent">Absent</option>
+                                        <option value="Paid Leave">Paid Leave</option>
+                                        <option value="Week Off">Week Off</option>
+                                      </select>
+                                    )}
+                                  </td>
+                                )}
                               </tr>
                             ))
                           )}

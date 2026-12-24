@@ -861,6 +861,7 @@ def resolve_company(slug: str, db: Session = Depends(get_db)):
 @limiter.limit("120/minute")
 def get_me(
     request: Request,
+    company_id: Optional[str] = None,
     ctx: dict = Depends(get_current_active_company_user),
     db: Session = Depends(get_db),
 ):
@@ -874,11 +875,24 @@ def get_me(
     exhausted and login itself died. The generous 120/minute cap is invisible
     to normal navigation but turns a request loop into a bounded 429 spray, so
     one buggy tab can no longer take the platform down.
+
+    `company_id` names the company on screen. Someone in two companies can hold a
+    token for one while looking at the other, and their role differs in each.
     """
     user = ctx["user"]
-    company_id = ctx["company_id"]
     role_id = ctx.get("role_id")
     priority_type = ctx.get("priority_type")
+    try:
+        wanted = uuid.UUID(company_id) if company_id else None
+    except ValueError:
+        wanted = None
+    company_id = ctx["company_id"]
+    if wanted and wanted != company_id:
+        seat = db.query(models.CompanyTeam).filter(
+            models.CompanyTeam.user_id == user.id, models.CompanyTeam.company_id == wanted
+        ).first()
+        if seat:
+            company_id, role_id, priority_type = seat.company_id, seat.role_id, seat.priority_type
     role_name = None
     role_perms = None
     if role_id:
@@ -957,7 +971,7 @@ def switch_company(
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    get_company_membership(db, current_user, company_id)
+    get_company_membership(db, current_user, company_id, allow_self_only=True)
     return _mint_session_response(db, current_user, company_id, onboarding=False)
 
 

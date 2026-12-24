@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { getApiHost, readErrorDetail } from "@/lib/api";
 import { getApi, authHeaders, resolveCompanyId, fmtINR, formatLabel, toLocalISODate, todayLocalISO, formatDate } from "@/lib/siteflow";
@@ -1178,18 +1178,29 @@ function AttendanceTab({
   companyId,
   employees,
   holidays,
+  siteNames,
+  staffLoading,
 }: {
   companyId: string;
   employees: Emp[];
   holidays: Holiday[];
+  siteNames: Record<string, string>;
+  staffLoading: boolean;
 }) {
   // Open on the group that has people in it: a company whose staff are all
   // on sites used to land on an empty Office list.
-  const [staffType, setStaffType] = useState<"office" | "site">(() =>
-    employees.some((e) => e.status === "active" && !e.project_id) || !employees.some((e) => e.status === "active") ? "office" : "site"
-  );
+  // Worked out on each render, because the staff list can arrive after this tab.
+  const [pickedType, setStaffType] = useState<"office" | "site" | null>(null);
+  const staffType =
+    pickedType ??
+    (employees.some((e) => e.status === "active" && !e.project_id) || !employees.some((e) => e.status === "active") ? "office" : "site");
   const [statusFilter, setStatusFilter] = useState("All");
+  const [siteFilter, setSiteFilter] = useState("");
   const [date, setDate] = useState(todayStr());
+  // The day the list on screen belongs to, and the day being asked for. One
+  // day's marks are never shown, or marked over, under another day's date.
+  const [shownDate, setShownDate] = useState("");
+  const wantedDate = useRef(date);
   const [logs, setLogs] = useState<Att[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState(false);
@@ -1198,6 +1209,7 @@ function AttendanceTab({
   const [bulkSaving, setBulkSaving] = useState(false);
 
   const load = useCallback(async () => {
+    wantedDate.current = date;
     setLoading(true);
     setLoadError(false);
     try {
@@ -1205,15 +1217,19 @@ function AttendanceTab({
       // never to [], which rendered every unlogged employee as "Absent".
       const att = await jget(`/hr/attendance/company/${companyId}/${date}`);
       const lv = await jget(`/hr/leaves/${companyId}`).catch(() => []);
+      if (wantedDate.current !== date) return;
       setLogs(att);
       setLeaves(lv);
+      setShownDate(date);
     } catch {
+      if (wantedDate.current !== date) return;
       setLogs([]);
       setLoadError(true);
     } finally {
-      setLoading(false);
+      if (wantedDate.current === date) setLoading(false);
     }
   }, [companyId, date]);
+  const ready = !loadError && !staffLoading && shownDate === date;
 
   useEffect(() => {
     load();
@@ -1259,6 +1275,7 @@ function AttendanceTab({
       const isSite = !!e.project_id;
       if (staffType === "office" && isSite) return false;
       if (staffType === "site" && !isSite) return false;
+      if (staffType === "site" && siteFilter && String(e.project_id) !== siteFilter) return false;
       if (e.status !== "active") return false;
       return true;
     });
@@ -1271,21 +1288,22 @@ function AttendanceTab({
           date >= l.start_date.slice(0, 10) &&
           date <= l.end_date.slice(0, 10)
       );
-      let status = "Absent";
+      let status = "Not marked";
       if (log) status = log.status;
       else if (onLeave) status = "Paid Leave";
       else if (holidaySet.has(date)) status = "Week Off";
       return { emp: e, status, log };
     });
-  }, [employees, presentMap, leaves, staffType, holidaySet, date]);
+  }, [employees, presentMap, leaves, staffType, siteFilter, holidaySet, date]);
 
   const counts = useMemo(() => {
-    const c = { present: 0, half: 0, absent: 0, paid: 0, weekoff: 0 };
+    const c = { present: 0, half: 0, absent: 0, paid: 0, weekoff: 0, unmarked: 0 };
     rows.forEach((r) => {
       if (r.status === "Present" || r.status === "Present (Off-Site)") c.present++;
       else if (r.status === "Half Day") c.half++;
       else if (r.status === "Paid Leave") c.paid++;
       else if (r.status === "Week Off") c.weekoff++;
+      else if (r.status === "Not marked") c.unmarked++;
       else c.absent++;
     });
     return c;
@@ -1297,12 +1315,18 @@ function AttendanceTab({
     setDate(toLocalISODate(d));
   };
 
+  const today = todayStr();
+  // Sites that have someone to mark, for the site list.
+  const sites = Array.from(new Set(employees.filter((e) => e.status === "active" && e.project_id).map((e) => String(e.project_id))))
+    .map((id) => ({ id, name: siteNames[id] || "Other site" }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
   const filtered = rows.filter((r) => statusFilter === "All" || r.status === statusFilter);
 
   // Most days nearly everyone turns up: mark the rest present in one go and
   // change only the exceptions. People on approved leave, a holiday, or with a
   // day already marked are left as they are.
-  const unmarked = rows.filter((r) => !r.log && r.status === "Absent" && r.emp.project_id);
+  const unmarked = rows.filter((r) => r.status === "Not marked" && r.emp.project_id);
   const markRestPresent = async () => {
     if (!unmarked.length) return;
     if (!window.confirm(`Mark ${unmarked.length} ${unmarked.length === 1 ? "person" : "people"} present for ${date}?`)) return;
@@ -1335,34 +1359,57 @@ function AttendanceTab({
             Site Staff
           </button>
         </div>
-        <select className={inputCls + " max-w-[140px]"} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-          <option>All</option>
+        {staffType === "site" && sites.length > 1 && (
+          <select aria-label="Site" className={inputCls + " max-w-[200px]"} value={siteFilter} onChange={(e) => setSiteFilter(e.target.value)}>
+            <option value="">All sites</option>
+            {sites.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+          </select>
+        )}
+        <select aria-label="Status" className={inputCls + " max-w-[150px]"} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+          <option value="All">Any status</option>
+          <option>Not marked</option>
           <option>Present</option>
+          <option>Half Day</option>
           <option>Absent</option>
           <option>Paid Leave</option>
           <option>Week Off</option>
         </select>
         <div className="flex items-center gap-1">
-          <button className={btnGhost} onClick={() => shift(-1)} aria-label="Previous day">
+          <button className={btnGhost} onClick={() => shift(-1)} aria-label="Previous day" title="Previous day">
             <Icon name="chevron_left" className="w-4 h-4" />
           </button>
-          <div className="whitespace-nowrap rounded-md border border-border-custom px-3 py-2 text-sm text-foreground">{date}</div>
-          <button className={btnGhost} onClick={() => shift(1)} aria-label="Next day">
+          <input
+            type="date"
+            aria-label="Date"
+            className={inputCls + " max-w-[160px]"}
+            value={date}
+            max={today}
+            onChange={(e) => e.target.value && e.target.value <= today && setDate(e.target.value)}
+          />
+          <button className={btnGhost + " disabled:opacity-40"} onClick={() => shift(1)} disabled={date >= today} aria-label="Next day" title="Next day">
             <Icon name="chevron_right" className="w-4 h-4" />
           </button>
-          <input type="date" className={inputCls + " max-w-[160px]"} value={date} onChange={(e) => setDate(e.target.value)} />
+          {date !== today && <button className={btnGhost} onClick={() => setDate(today)}>Today</button>}
         </div>
-        {!loadError && (
-          <div className="ml-auto flex items-center gap-3 text-sm">
+      </div>
+
+      <div className="mb-3 flex min-h-[38px] flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+        <span className="font-semibold text-foreground">
+          {date === today ? "Today, " : ""}
+          {new Date(date + "T00:00:00").toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}
+        </span>
+        {ready && (
+          <>
             <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-success" /> {counts.present} Present</span>
             {counts.half > 0 && <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-success/50" /> {counts.half} Half Day</span>}
             <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-danger" /> {counts.absent} Absent</span>
-            <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-warning" /> {counts.paid} Paid Leave</span>
-            <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-primary" /> {counts.weekoff} Week Off</span>
-          </div>
+            {counts.paid > 0 && <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-warning" /> {counts.paid} Paid Leave</span>}
+            {counts.weekoff > 0 && <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-primary" /> {counts.weekoff} Week Off</span>}
+            <span className="flex items-center gap-1 text-muted"><span className="h-2 w-2 rounded-full bg-muted" /> {counts.unmarked} Not marked</span>
+          </>
         )}
-        {!loadError && unmarked.length > 0 && (
-          <button className={btnGhost + " whitespace-nowrap"} onClick={markRestPresent} disabled={bulkSaving}>
+        {ready && unmarked.length > 0 && (
+          <button className={btnGhost + " ml-auto whitespace-nowrap"} onClick={markRestPresent} disabled={bulkSaving || loading}>
             {bulkSaving ? "Marking…" : `Mark the other ${unmarked.length} present`}
           </button>
         )}
@@ -1373,7 +1420,7 @@ function AttendanceTab({
           <thead className="bg-elevated text-left text-xs uppercase text-muted">
             <tr>
               <th className="px-3 py-2">Name</th>
-              <th className="px-3 py-2">Attendance Status</th>
+              <th className="px-3 py-2">Status</th>
               <th className="px-3 py-2">Mark</th>
             </tr>
           </thead>
@@ -1384,11 +1431,20 @@ function AttendanceTab({
                   Attendance could not be loaded for this day: no statuses are shown rather than marking everyone absent.
                 </td>
               </tr>
+            ) : !ready ? (
+              <tr>
+                <td colSpan={3} className="px-3 py-6 text-center text-muted" role="status">Loading attendance…</td>
+              </tr>
             ) : (
               <>
                 {filtered.map((r) => (
                   <tr key={r.emp.id} className="border-t border-border-custom">
-                    <td className="px-3 py-2 font-medium text-foreground">{r.emp.name}</td>
+                    <td className="px-3 py-2">
+                      <div className="font-medium text-foreground">{r.emp.name}</div>
+                      <div className="text-xs text-muted">
+                        {[r.emp.designation, r.emp.project_id && siteNames[String(r.emp.project_id)]].filter(Boolean).join(" · ")}
+                      </div>
+                    </td>
                     <td className="px-3 py-2">
                       <span
                         className={
@@ -1400,6 +1456,8 @@ function AttendanceTab({
                             ? "text-warning"
                             : r.status === "Week Off"
                             ? "text-primary"
+                            : r.status === "Not marked"
+                            ? "text-muted"
                             : "text-danger"
                         }
                       >
@@ -1419,7 +1477,7 @@ function AttendanceTab({
                       <select
                         className={inputCls + " max-w-[150px]"}
                         value=""
-                        disabled={savingId === r.emp.id}
+                        disabled={!!savingId || bulkSaving}
                         onChange={(e) => e.target.value && markAttendance(r.emp, e.target.value)}
                       >
                         <option value="">{savingId === r.emp.id ? "Saving…" : "Mark…"}</option>
@@ -1824,6 +1882,10 @@ export default function PayrollPage() {
   const params = useParams();
   const companyId = params.company_id as string;
   const { activeProjectId, projects } = useProject();
+  const siteNames = useMemo(
+    () => Object.fromEntries(projects.map((p) => [String(p.id), p.name || p.project_name || ""])),
+    [projects]
+  );
 
   const [tab, setTab] = useState<Tab>("People");
   const [cid, setCid] = useState(companyId);
@@ -1909,7 +1971,7 @@ export default function PayrollPage() {
             setNewOpen={setNewOpen}
           />
         )}
-        {tab === "Attendance" && <AttendanceTab companyId={cid} employees={employees} holidays={holidays} />}
+        {tab === "Attendance" && <AttendanceTab companyId={cid} employees={employees} holidays={holidays} siteNames={siteNames} staffLoading={loading && employees.length === 0} />}
         {tab === "Team Leaves" && <TeamLeavesTab companyId={cid} />}
         {tab === "My Leaves" && <MyLeavesTab companyId={cid} employees={employees} leaveTemplates={leaveTemplates} />}
         {tab === "Holidays" && <HolidaysTab companyId={cid} />}

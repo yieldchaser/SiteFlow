@@ -49,6 +49,7 @@ export const ROLE_SUMMARIES: Record<string, string> = {
   Client: "Sees projects, reports and bills. Changes nothing.",
   "Sub Contractor": "Sees projects, drawings and their own work. Changes nothing.",
   Viewer: "Can look at everything, change nothing.",
+  Worker: "Punches in and out and asks for leave from their own phone. Sees only their own page. Link them to their staff record in HR, Employees.",
 };
 
 const fullAccess = (r?: RoleOption | null) => !!r?.permissions && r.permissions.all === true;

@@ -590,6 +590,12 @@ def punch(payload: PunchRequest, db: Session = Depends(get_db), current_user: Us
         # later inflates the victim company's payroll days.
         raise HTTPException(status_code=403, detail="Employee does not belong to this project's company")
 
+    return record_punch(db, project, payload)
+
+
+def record_punch(db: Session, project: Project, payload: PunchRequest) -> AttendanceLog:
+    """Measure a punch against the site and save it. The caller has already
+    checked who may punch for payload.employee_id."""
     site_lat, site_lng = _parse_site_coords(project.location)
     radius = 500 if project.attendance_radius_meters is None else project.attendance_radius_meters
 
@@ -2329,17 +2335,20 @@ def get_leave_balances(
     Balance can go negative when an employee has over-taken their entitlement.
     """
     require_module_view(db, current_user, company_id, "payroll")
-
-    now = datetime.utcnow()
-    leave_year = str(now.year)
-    year_start = datetime(now.year, 1, 1)
-
     employees = (
         db.query(StaffEmployee)
         .filter(StaffEmployee.company_id == company_id, StaffEmployee.status == "active")
         .order_by(StaffEmployee.name)
         .all()
     )
+    return leave_balances_for(db, company_id, employees)
+
+
+def leave_balances_for(db: Session, company_id: uuid.UUID, employees: list) -> LeaveBalancesResponse:
+    """Leave balances of the given employees of one company."""
+    now = datetime.utcnow()
+    leave_year = str(now.year)
+    year_start = datetime(now.year, 1, 1)
 
     templates = (
         db.query(LeaveTemplate)

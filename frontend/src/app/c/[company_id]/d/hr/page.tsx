@@ -14,6 +14,7 @@ import PageHeader from "@/components/PageHeader";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { CardSkeleton } from "@/components/ui/Skeleton";
 import FieldHint from "@/components/ui/FieldHint";
+import StaffLoginLink from "@/components/worker/StaffLoginLink";
 import { BANKS, bankFromIfsc } from "@/lib/banks";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -2856,6 +2857,9 @@ export default function HRPayrollPage() {
                 </div>
                 <p className="text-muted">Leave blank overtime to pay 1.5 times the hourly basic. The UAN is needed before the PF return can be made.</p>
                 <SitePayFields value={detailsPay} onChange={setDetailsPay} projects={projects} />
+                {can("payroll:edit") && selectedEmpDetail.status === "active" && (
+                  <StaffLoginLink key={selectedEmpDetail.id} companyId={companyId} employeeId={selectedEmpDetail.id} />
+                )}
               </div>
             </div>
 

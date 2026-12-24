@@ -7,7 +7,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 from app.database import get_db
-from app.auth import get_current_user, verify_project_access, get_company_membership, verify_project_in_company, allowed_project_ids
+from app.auth import get_current_user, verify_project_access, get_company_membership, verify_project_in_company, allowed_project_ids, is_self_only_member
 from app.models import ChatGroup, ChatMessage, ChatGroupMember, User, CompanyTeam, ProjectFile
 
 router = APIRouter(prefix="/chat", tags=["Chat & MOM"], dependencies=[Depends(get_current_user)])
@@ -40,10 +40,12 @@ def company_team_for(db: Session, company_id: uuid.UUID, current_user: User) -> 
     # Every chat identity check must run in the company_team ID space: the
     # member/message user_id columns are foreign keys to company_team.id, not
     # users.id. This lookup is the single resolver for the caller's team row.
-    return db.query(CompanyTeam).filter(
+    team = db.query(CompanyTeam).filter(
         CompanyTeam.company_id == company_id,
         CompanyTeam.user_id == current_user.id
     ).first()
+    # Worker logins have no chat; they open only their own page.
+    return None if is_self_only_member(db, team) else team
 
 
 def verify_group_membership(db: Session, current_user: User, group_id: uuid.UUID):

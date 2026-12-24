@@ -8,7 +8,7 @@ import React, {
   useCallback,
 } from "react";
 import { useParams } from "next/navigation";
-import { getApi } from "@/lib/siteflow";
+import { getApi, resolveCompanyId } from "@/lib/siteflow";
 import { hasPermission, SUPERUSER_KEY, PermissionDict } from "@/lib/rbac";
 
 interface PermissionsContextValue {
@@ -65,7 +65,9 @@ export function PermissionsProvider({ children }: { children: React.ReactNode })
       setLoaded(true);
       return;
     }
-    fetch(getApi("/auth/me"), { headers: { Authorization: `Bearer ${token}` } })
+    // Name the company on screen: the token may still be for another one.
+    resolveCompanyId(companyId)
+      .then((id) => fetch(getApi(`/auth/me?company_id=${encodeURIComponent(id)}`), { headers: { Authorization: `Bearer ${token}` } }))
       .then((res) => {
         if (!res.ok) throw new Error("auth/me failed");
         return res.json();

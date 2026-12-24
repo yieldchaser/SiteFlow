@@ -9,6 +9,7 @@ import { PermissionsProvider } from "@/context/PermissionsContext";
 import Sidebar from "@/components/Sidebar";
 import PageAccessGuard from "@/components/rbac/PageAccessGuard";
 import SiteOnlyGate from "@/components/SiteOnlyGate";
+import WorkerGate from "@/components/worker/WorkerGate";
 import { SidebarProvider } from "@/context/SidebarContext";
 import { isMissingOrDemoTenant } from "@/lib/company-guard";
 import { UNITS } from "@/lib/units";
@@ -78,9 +79,10 @@ export default function CompanyLayout({ children }: { children: React.ReactNode 
   }
 
   return (
-    <ProjectProvider>
-      <CompanySettingsProvider>
-        <PermissionsProvider>
+    <PermissionsProvider>
+      <WorkerGate>
+      <ProjectProvider>
+        <CompanySettingsProvider>
           <SidebarProvider>
             <div className="flex h-screen bg-background text-foreground overflow-hidden font-sans">
               {/* Single persistent global Sidebar */}
@@ -95,8 +97,9 @@ export default function CompanyLayout({ children }: { children: React.ReactNode 
               </datalist>
             </div>
           </SidebarProvider>
-        </PermissionsProvider>
-      </CompanySettingsProvider>
-    </ProjectProvider>
+        </CompanySettingsProvider>
+      </ProjectProvider>
+      </WorkerGate>
+    </PermissionsProvider>
   );
 }
