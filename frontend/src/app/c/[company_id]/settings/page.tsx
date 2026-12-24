@@ -468,14 +468,20 @@ export default function CompanySettingsPage() {
     invoice_terms: "", quotation_terms: "", subcon_terms: "", boq_terms: "", purchase_order_terms: "",
   });
   const [termsLoaded, setTermsLoaded] = useState(false);
+  const [termsLoadError, setTermsLoadError] = useState(false);
+  // What is really stored. The boxes can also show suggested wording, which
+  // prints on nothing until it is saved, so the page has to say which is which.
+  const [savedTerms, setSavedTerms] = useState<Record<string, string>>({});
   const [termsStatus, setTermsStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   // Built-in T&C template library, keyed by doc_type (invoice/quotation/subcon/boq/purchase_order).
   const [termsTemplates, setTermsTemplates] = useState<Record<string, { id: string; name: string; body: string }[]>>({});
   const loadTerms = useCallback(() => {
     if (!company_id) return;
+    setTermsLoadError(false);
     fetch(`${apiHost}/apis/v3/settings/company-terms/${company_id}`, { headers: authHeaders() })
-      .then((r) => r.json())
+      .then((r) => { if (!r.ok) throw new Error("terms"); return r.json(); })
       .then((d) => {
+        setSavedTerms(d);
         setTerms({
           invoice_terms: d.invoice_terms || TERMS_BOILERPLATE.invoice_terms,
           quotation_terms: d.quotation_terms || TERMS_BOILERPLATE.quotation_terms,
@@ -485,7 +491,7 @@ export default function CompanySettingsPage() {
         });
         setTermsLoaded(true);
       })
-      .catch(() => setTermsLoaded(true));
+      .catch(() => setTermsLoadError(true));
     fetch(`${apiHost}/apis/v3/settings/terms-templates`, { headers: authHeaders() })
       .then((r) => r.json())
       .then((d) => { if (d && typeof d === "object") setTermsTemplates(d); })
@@ -498,7 +504,7 @@ export default function CompanySettingsPage() {
       const res = await fetch(`${apiHost}/apis/v3/settings/company-terms/${company_id}`, {
         method: "PUT", headers: { "Content-Type": "application/json", ...(authHeaders() || {}) }, body: JSON.stringify(terms),
       });
-      if (res.ok) { setTermsStatus("saved"); setTimeout(() => setTermsStatus("idle"), 2000); }
+      if (res.ok) { setSavedTerms(await res.json()); setTermsStatus("saved"); setTimeout(() => setTermsStatus("idle"), 2000); }
       else setTermsStatus("error");
     } catch { setTermsStatus("error"); }
   };
@@ -2332,23 +2338,20 @@ export default function CompanySettingsPage() {
                   <h2 className="text-sm font-bold text-foreground uppercase tracking-wider text-muted border-b border-border-custom pb-3">PDF Template</h2>
 
                   <div className="bg-card border border-border-custom rounded-lg p-6 space-y-3">
-                    <h3 className="text-[10px] uppercase tracking-wider text-muted font-bold">Choose your Own PDF Template</h3>
+                    <h3 className="text-[10px] uppercase tracking-wider text-muted font-bold">Make the PDFs your own</h3>
+                    <p className="text-xs text-muted">Bills, purchase orders and BOQs all use the same clean layout, filled with your own details from these two places.</p>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      {([
-                        { v: "Default", t: "Default", d: "Use the standard SiteFlow PDF template for all company documents." },
-                        { v: "Custom", t: "Custom", d: "Use your own uploaded / configured custom PDF template." },
-                      ] as const).map((o) => {
-                        const active = settings.custom_pdf_template_enabled ? o.v === "Custom" : o.v === "Default";
-                        return (
-                          <button key={o.v} type="button" onClick={() => savePdfSettings({ custom_pdf_template_enabled: o.v === "Custom" })}
-                            className={`text-left rounded-lg border p-4 space-y-1.5 transition-all cursor-pointer ${active ? "border-border-custom bg-elevated text-foreground font-semibold" : "border-border-custom bg-card text-muted hover:bg-elevated/40"}`}>
-                            <div className="text-xs font-bold text-foreground">{o.t}</div>
-                            <div className="text-[10px] text-muted">{o.d}</div>
-                          </button>
-                        );
-                      })}
+                      <button type="button" onClick={() => { setActiveSection("company"); setCompanyTab("details"); }}
+                        className="text-left rounded-lg border border-border-custom bg-card hover:bg-elevated/40 p-4 space-y-1.5 transition-all cursor-pointer">
+                        <div className="text-xs font-bold text-foreground">Logo, stamp and signatures</div>
+                        <div className="text-[10px] text-muted">Upload your logo, company stamp, watermark and authorised signatures.</div>
+                      </button>
+                      <button type="button" onClick={() => setDocTab("terms")}
+                        className="text-left rounded-lg border border-border-custom bg-card hover:bg-elevated/40 p-4 space-y-1.5 transition-all cursor-pointer">
+                        <div className="text-xs font-bold text-foreground">Terms and conditions</div>
+                        <div className="text-[10px] text-muted">Write your own, paste them in, or start from a ready-made template.</div>
+                      </button>
                     </div>
-                    <p className="text-[10px] text-muted">When enabled, client portal reports, bills, purchase orders, and BOQ documents render with your configured PDF template, shown as a banner in place of the standard layout. Until a template is configured, these documents use the default layout.</p>
                   </div>
 
                   <div className="bg-card border border-border-custom rounded-lg p-6 space-y-3">
@@ -2374,6 +2377,8 @@ export default function CompanySettingsPage() {
                   {pdfStatus === "saved" && (<div className="p-4 bg-success/10 border border-success/20 text-success text-xs rounded-lg">PDF template settings saved</div>)}
                   {pdfStatus === "error" && (<div className="p-4 bg-danger/10 border border-danger/20 text-danger text-xs rounded-lg">Failed to save PDF template settings</div>)}
 
+                  {/* Saudi only: a company with an Indian GSTIN never needs it. */}
+                  {!settings.gstin && (
                   <div className="bg-card border border-border-custom rounded-lg p-6 space-y-3">
                     <h3 className="text-[10px] uppercase tracking-wider text-muted font-bold">ZATCA E-Invoicing (Saudi)</h3>
                     <p className="text-[10px] text-muted">When enabled, sale invoices show a ZATCA Phase 1 QR (TLV base64) and a downloadable UBL 2.1 XML. The VAT registration number is printed in the QR.</p>
@@ -2397,6 +2402,7 @@ export default function CompanySettingsPage() {
                     {zatcaStatus === "saved" && (<div className="p-4 bg-success/10 border border-success/20 text-success text-xs rounded-lg">ZATCA settings saved</div>)}
                     {zatcaStatus === "error" && (<div className="p-4 bg-danger/10 border border-danger/20 text-danger text-xs rounded-lg">Failed to save ZATCA settings</div>)}
                   </div>
+                  )}
                 </div>
               )}
 
@@ -2406,12 +2412,23 @@ export default function CompanySettingsPage() {
                   <div className="flex items-center justify-between">
                     <div>
                       <h2 className="text-sm font-bold text-foreground uppercase tracking-wider text-muted">Terms & Conditions</h2>
-                      <p className="mt-1 text-xs text-muted">Central default text for each document type. Prefills downstream forms that have a terms field (Subcon Work Order, CRM Quotation).</p>
+                      <p className="mt-1 text-xs text-muted">Your standard terms for each document. Every new document starts with these, and you can still change the wording on any single one.</p>
                     </div>
-                    <button onClick={saveTerms} disabled={termsStatus === "saving"} className="bg-primary text-white text-xs font-bold px-6 py-2.5 rounded-md disabled:opacity-50">{termsStatus === "saving" ? "Saving…" : "Save"}</button>
+                    <button onClick={saveTerms} disabled={!termsLoaded || termsStatus === "saving"} className="bg-primary text-white text-xs font-bold px-6 py-2.5 rounded-md disabled:opacity-50">{termsStatus === "saving" ? "Saving…" : "Save"}</button>
                   </div>
 
-                  {!termsLoaded ? (
+                  {termsLoaded && TERMS_FIELDS.some((f) => !savedTerms[f.key]) && (
+                    <div className="p-4 bg-warning/10 border border-warning/20 text-foreground text-xs rounded-lg">
+                      Boxes marked &quot;Suggested, not saved&quot; show ready-made wording. It will not print on your documents until you press Save.
+                    </div>
+                  )}
+
+                  {termsLoadError ? (
+                    <div className="p-4 bg-danger/10 border border-danger/20 text-danger text-xs rounded-lg flex items-center justify-between gap-3">
+                      <span>Could not load your saved terms.</span>
+                      <button type="button" onClick={loadTerms} className="font-bold underline cursor-pointer">Try again</button>
+                    </div>
+                  ) : !termsLoaded ? (
                     <CardSkeleton />
                   ) : (
                     <div className="space-y-5">
@@ -2421,7 +2438,12 @@ export default function CompanySettingsPage() {
                         return (
                         <div key={f.key} className="bg-card border border-border-custom rounded-lg p-5 space-y-2">
                           <div className="flex items-center justify-between gap-3">
-                            <label className="text-[10px] uppercase tracking-wider text-muted font-bold">{f.label}</label>
+                            <label className="text-[10px] uppercase tracking-wider text-muted font-bold">
+                              {f.label}
+                              {(terms[f.key] || "") !== (savedTerms[f.key] || "") && (
+                                <span className="ml-2 normal-case tracking-normal text-warning">{savedTerms[f.key] ? "Changed, not saved" : "Suggested, not saved"}</span>
+                              )}
+                            </label>
                             {tpls.length > 0 && (
                               <select
                                 value=""
@@ -2440,16 +2462,12 @@ export default function CompanySettingsPage() {
                           </div>
                           <textarea value={terms[f.key]} onChange={(e) => setTerms((t) => ({ ...t, [f.key]: e.target.value }))} rows={5}
                             className="w-full bg-elevated border border-border-custom focus:border-primary rounded-md px-4 py-2.5 text-xs text-foreground outline-none resize-y font-sans" />
-                          <p className="text-[10px] text-muted">Pick a template to fill this box, then edit the wording before saving.</p>
+                          <p className="text-[10px] text-muted">Type here, paste your own terms from Word or a PDF, or pick a template and edit it. Then press Save.</p>
                         </div>
                         );
                       })}
                     </div>
                   )}
-
-                  <div className="p-4 bg-success/10 border border-success/20 text-success text-xs rounded-lg">
-                    Fully wired: creating a Subcon Work Order, CRM Quotation, Sales / Purchase / Subcon Invoice, BOQ, or Purchase Order without supplying <code>terms</code> now pre-fills it server-side from the matching document terms above. Each of those documents also exposes a Download PDF action that renders the saved terms in its footer.
-                  </div>
 
                   {termsStatus === "saved" && (<div className="p-4 bg-success/10 border border-success/20 text-success text-xs rounded-lg">Terms & Conditions saved</div>)}
                   {termsStatus === "error" && (<div className="p-4 bg-danger/10 border border-danger/20 text-danger text-xs rounded-lg">Failed to save Terms & Conditions</div>)}

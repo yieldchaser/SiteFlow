@@ -97,7 +97,11 @@ export default function TransactionPage() {
       if (rRes.ok) setRequests(((await rRes.json()) as PRequest[]).filter((r) => r.project_id === projectId));
       if (mRes.ok) setMembers(await mRes.json());
       if (ccRes.ok) setCostCodes(await ccRes.json());
-      if (sRes.ok) setZatcaEnabled(Boolean((await sRes.json()).is_zatca_enable));
+      if (sRes.ok) {
+        // ZATCA is Saudi e-invoicing; a company with an Indian GSTIN never needs it.
+        const s = await sRes.json();
+        setZatcaEnabled(Boolean(s.is_zatca_enable) && !s.gstin);
+      }
       // R2-173: money actually moved lives in the Payment table, which
       // /billing/bills never returns, so a project with large receipts and no
       // settlement-type bill showed a structural ₹0 Total In. Pull the company
