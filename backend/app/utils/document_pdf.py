@@ -11,8 +11,34 @@ watermark, R2-404) so document generators can embed them, and resolves the
 company's registered supplier identity (GSTIN / legal name / phone / address,
 R2-403) so tax documents can print it.
 """
+import json
+
 from app.models import Company, CompanyBranch, CompanyFile, PdfTemplate
 from app import supabase_storage
+
+
+def parse_template_content(content):
+    """PdfTemplate.content -> {"header_note", "footer_note"}.
+
+    Stored as JSON by Settings; older plain-text rows are a header line only.
+    """
+    try:
+        data = json.loads(content or "")
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        return {"header_note": content or "", "footer_note": ""}
+    return {k: str(data.get(k) or "") for k in ("header_note", "footer_note")}
+
+
+def find_pdf_template(db, company_id):
+    """The company's own PDF template row: the default one, else the newest."""
+    return (
+        db.query(PdfTemplate)
+        .filter(PdfTemplate.company_id == company_id)
+        .order_by(PdfTemplate.is_default.desc(), PdfTemplate.created_at.desc())
+        .first()
+    )
 
 
 def load_branding_assets(db, company_id):
@@ -30,7 +56,7 @@ def load_branding_assets(db, company_id):
         db.query(CompanyFile)
         .filter(
             CompanyFile.company_id == company_id,
-            CompanyFile.asset_type.in_(["logo", "signature", "stamp", "watermark"]),
+            CompanyFile.asset_type.in_(["logo", "signature", "stamp", "watermark", "letterhead"]),
         )
         .all()
     )
@@ -54,9 +80,20 @@ def load_branding_assets(db, company_id):
                 data = None
         return data
 
+    company = db.query(Company).filter(Company.id == company_id).first()
+    use_custom = bool(company and company.custom_pdf_template_enabled)
+    if use_custom:
+        template = find_pdf_template(db, company_id)
+        if template:
+            footer = parse_template_content(template.content)["footer_note"].strip()
+            if footer:
+                assets["footer_note"] = footer
+
     for cf in rows:
         if cf.asset_type == "signature":
             continue  # handled below so only the default one is embedded
+        if cf.asset_type == "letterhead" and not use_custom:
+            continue  # only prints while the Custom template is switched on
         data = _bytes(cf)
         if data:
             assets[cf.asset_type] = {
@@ -96,20 +133,9 @@ def resolve_pdf_branding(db, company_id, project=None):
             company_name = company.name
 
         if company.custom_pdf_template_enabled:
-            template = (
-                db.query(PdfTemplate)
-                .filter(PdfTemplate.company_id == company.id, PdfTemplate.is_default == True)  # noqa: E712
-                .first()
-            )
-            if template is None:
-                template = (
-                    db.query(PdfTemplate)
-                    .filter(PdfTemplate.company_id == company.id)
-                    .order_by(PdfTemplate.created_at.desc())
-                    .first()
-                )
-            if template and template.content:
-                custom_banner = template.content
+            template = find_pdf_template(db, company.id)
+            if template:
+                custom_banner = parse_template_content(template.content)["header_note"].strip() or None
     return company_name, custom_banner
 
 

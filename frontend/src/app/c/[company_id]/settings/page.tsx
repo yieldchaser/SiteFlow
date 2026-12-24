@@ -1,5 +1,6 @@
 "use client";
 import AuthImage from "@/components/ui/AuthImage";
+import CustomPdfPanel from "@/components/settings/CustomPdfPanel";
 import Badge, { type BadgeTone } from "@/components/ui/Badge";
 import { getApiHost, readErrorDetail, detailToMessage} from "@/lib/api";
 import { authHeaders, formatDate, formatLabel } from "@/lib/siteflow";
@@ -43,6 +44,7 @@ interface CompanySettings {
   signature_url?: string | null;
   stamp_url?: string | null;
   watermark_url?: string | null;
+  letterhead_url?: string | null;
   currency_decimal_places: number;
   quantity_decimal_places: number;
   back_dated_limit_days: number;
@@ -498,6 +500,24 @@ export default function CompanySettingsPage() {
       .catch(() => {});
   }, [company_id, apiHost]);
   useEffect(() => { loadTerms(); }, [loadTerms]);
+  // Read the wording from a Word / PDF / text file into one box for review.
+  const [termsFileBusy, setTermsFileBusy] = useState("");
+  const [termsFileError, setTermsFileError] = useState<{ key: string; text: string } | null>(null);
+  const uploadTermsFile = async (key: string, label: string, file: File) => {
+    if ((terms[key] || "").trim() && !window.confirm(`Replace the current ${label} with the text from "${file.name}"? You can edit it before saving.`)) return;
+    setTermsFileBusy(key);
+    setTermsFileError(null);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch(`${apiHost}/apis/v3/settings/terms-text/${company_id}`, { method: "POST", headers: authHeaders(), body: fd });
+      if (!res.ok) { setTermsFileError({ key, text: (await readErrorDetail(res)) || "Could not read this file" }); return; }
+      const { text } = await res.json();
+      setTerms((t) => ({ ...t, [key]: text }));
+    } catch {
+      setTermsFileError({ key, text: "Could not read this file. Please try again." });
+    } finally { setTermsFileBusy(""); }
+  };
   const saveTerms = async () => {
     setTermsStatus("saving");
     try {
@@ -2337,9 +2357,18 @@ export default function CompanySettingsPage() {
                 <div className="space-y-6">
                   <h2 className="text-sm font-bold text-foreground uppercase tracking-wider text-muted border-b border-border-custom pb-3">PDF Template</h2>
 
+                  {company_id && (
+                    <CustomPdfPanel
+                      companyId={String(company_id)}
+                      enabled={settings.custom_pdf_template_enabled}
+                      letterheadUrl={settings.letterhead_url}
+                      onToggle={(custom) => savePdfSettings({ custom_pdf_template_enabled: custom })}
+                      onLetterheadChange={(url) => setSettings((prev) => prev ? { ...prev, letterhead_url: url } : prev)}
+                    />
+                  )}
+
                   <div className="bg-card border border-border-custom rounded-lg p-6 space-y-3">
-                    <h3 className="text-[10px] uppercase tracking-wider text-muted font-bold">Make the PDFs your own</h3>
-                    <p className="text-xs text-muted">Bills, purchase orders and BOQs all use the same clean layout, filled with your own details from these two places.</p>
+                    <h3 className="text-[10px] uppercase tracking-wider text-muted font-bold">Also printed on your PDFs</h3>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <button type="button" onClick={() => { setActiveSection("company"); setCompanyTab("details"); }}
                         className="text-left rounded-lg border border-border-custom bg-card hover:bg-elevated/40 p-4 space-y-1.5 transition-all cursor-pointer">
@@ -2377,8 +2406,6 @@ export default function CompanySettingsPage() {
                   {pdfStatus === "saved" && (<div className="p-4 bg-success/10 border border-success/20 text-success text-xs rounded-lg">PDF template settings saved</div>)}
                   {pdfStatus === "error" && (<div className="p-4 bg-danger/10 border border-danger/20 text-danger text-xs rounded-lg">Failed to save PDF template settings</div>)}
 
-                  {/* Saudi only: a company with an Indian GSTIN never needs it. */}
-                  {!settings.gstin && (
                   <div className="bg-card border border-border-custom rounded-lg p-6 space-y-3">
                     <h3 className="text-[10px] uppercase tracking-wider text-muted font-bold">ZATCA E-Invoicing (Saudi)</h3>
                     <p className="text-[10px] text-muted">When enabled, sale invoices show a ZATCA Phase 1 QR (TLV base64) and a downloadable UBL 2.1 XML. The VAT registration number is printed in the QR.</p>
@@ -2402,7 +2429,6 @@ export default function CompanySettingsPage() {
                     {zatcaStatus === "saved" && (<div className="p-4 bg-success/10 border border-success/20 text-success text-xs rounded-lg">ZATCA settings saved</div>)}
                     {zatcaStatus === "error" && (<div className="p-4 bg-danger/10 border border-danger/20 text-danger text-xs rounded-lg">Failed to save ZATCA settings</div>)}
                   </div>
-                  )}
                 </div>
               )}
 
@@ -2444,6 +2470,12 @@ export default function CompanySettingsPage() {
                                 <span className="ml-2 normal-case tracking-normal text-warning">{savedTerms[f.key] ? "Changed, not saved" : "Suggested, not saved"}</span>
                               )}
                             </label>
+                            <div className="flex items-center gap-2">
+                            <input type="file" id={`terms-file-${f.key}`} accept=".docx,.pdf,.txt" className="hidden" disabled={termsFileBusy !== ""}
+                              onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) uploadTermsFile(f.key, f.label, file); }} />
+                            <label htmlFor={`terms-file-${f.key}`} className="text-[11px] bg-primary/10 text-primary border border-primary/20 px-3 py-1.5 rounded-md cursor-pointer hover:bg-primary/20 whitespace-nowrap">
+                              {termsFileBusy === f.key ? "Reading…" : "Upload Word / PDF"}
+                            </label>
                             {tpls.length > 0 && (
                               <select
                                 value=""
@@ -2459,10 +2491,12 @@ export default function CompanySettingsPage() {
                                 {tpls.map((x) => (<option key={x.id} value={x.id}>{x.name}</option>))}
                               </select>
                             )}
+                            </div>
                           </div>
                           <textarea value={terms[f.key]} onChange={(e) => setTerms((t) => ({ ...t, [f.key]: e.target.value }))} rows={5}
                             className="w-full bg-elevated border border-border-custom focus:border-primary rounded-md px-4 py-2.5 text-xs text-foreground outline-none resize-y font-sans" />
-                          <p className="text-[10px] text-muted">Type here, paste your own terms from Word or a PDF, or pick a template and edit it. Then press Save.</p>
+                          <p className="text-[10px] text-muted">Type here, upload your own Word or PDF file, or pick a template and edit it. Then press Save.</p>
+                          {termsFileError?.key === f.key && <p className="text-[11px] text-danger">{termsFileError.text}</p>}
                         </div>
                         );
                       })}

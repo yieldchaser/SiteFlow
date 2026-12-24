@@ -17,3 +17,4 @@ redis>=5.0.0
 sentry-sdk[fastapi]>=2.0.0
 firebase-admin>=6.5.0
 cryptography>=42.0.0
+pypdf>=5.0.0  # reads the text of an uploaded terms & conditions PDF

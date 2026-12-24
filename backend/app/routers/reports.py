@@ -151,31 +151,10 @@ def _render_client_report_pdf(db: Session, report_name: str, summary_markdown: O
     }
 
     # 5. Resolve PDF Template settings (Settings -> Document & Fields -> PDF Template)
-    company_name = ""
-    custom_banner = None
-    company = _get(db, Company, project.company_id)
-    if company:
-        if company.document_company_name_display == "branch" and project.branch_id:
-            branch = _get(db, CompanyBranch, project.branch_id)
-            company_name = branch.branch_name if branch else company.name
-        else:
-            company_name = company.name
-
-        if company.custom_pdf_template_enabled:
-            template = (
-                db.query(PdfTemplate)
-                .filter(PdfTemplate.company_id == company.id, PdfTemplate.is_default == True)  # noqa: E712
-                .first()
-                or db.query(PdfTemplate)
-                .filter(PdfTemplate.company_id == company.id)
-                .order_by(PdfTemplate.created_at.desc())
-                .first()
-            )
-            if template and template.content:
-                custom_banner = template.content
+    from app.utils.document_pdf import load_branding_assets, resolve_pdf_branding
+    company_name, custom_banner = resolve_pdf_branding(db, project.company_id, project)
 
     # 6. Generate PDF stream
-    from app.utils.document_pdf import load_branding_assets
     return generate_client_report_pdf(
         report_name,
         summary_markdown or "",

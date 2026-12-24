@@ -1,3 +1,4 @@
+import json
 import re
 import uuid
 from typing import List, Optional, Literal
@@ -97,6 +98,7 @@ class CompanySettingsResponse(BaseModel):
     signature_url: Optional[str] = None
     stamp_url: Optional[str] = None
     watermark_url: Optional[str] = None
+    letterhead_url: Optional[str] = None
     onboarding_segment: Optional[str] = None
     onboarding_categories: Optional[str] = None
     onboarding_city: Optional[str] = None
@@ -275,6 +277,7 @@ def get_company_settings(company_id: uuid.UUID, db: Session = Depends(get_db), _
     data.signature_url = f"{base}/signature" if existing.get("signature") else None
     data.stamp_url = f"{base}/stamp" if existing.get("stamp") else None
     data.watermark_url = f"{base}/watermark" if existing.get("watermark") else None
+    data.letterhead_url = f"{base}/letterhead" if existing.get("letterhead") else None
     return data
 
 
@@ -298,6 +301,7 @@ def update_company_settings(company_id: uuid.UUID, settings_data: CompanySetting
     data.signature_url = f"{base}/signature" if existing.get("signature") else None
     data.stamp_url = f"{base}/stamp" if existing.get("stamp") else None
     data.watermark_url = f"{base}/watermark" if existing.get("watermark") else None
+    data.letterhead_url = f"{base}/letterhead" if existing.get("letterhead") else None
     return data
 
 
@@ -1076,7 +1080,7 @@ def delete_salary_template(template_id: uuid.UUID, db: Session = Depends(get_db)
 
 # ─── Company Branding Files (Logo / Signature / Stamp / Watermark) ────────────
 
-ALLOWED_ASSET_TYPES = {"logo", "signature", "stamp", "watermark"}
+ALLOWED_ASSET_TYPES = {"logo", "signature", "stamp", "watermark", "letterhead"}
 
 # Branding assets are embedded as PNG/JPEG images in generated PDFs (R2-404),
 # so only bytes carrying one of those signatures are accepted (R2-614).
@@ -1390,6 +1394,78 @@ def update_company_terms(company_id: uuid.UUID, payload: CompanyTermsUpdate, db:
     db.commit()
     db.refresh(row)
     return row
+
+
+MAX_TERMS_FILE_BYTES = 5 * 1024 * 1024
+MAX_TERMS_CHARS = 20000
+
+
+@router.post("/terms-text/{company_id}")
+def read_terms_file(company_id: uuid.UUID, file: UploadFile = File(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user), _: None = Depends(verify_company_access)):
+    """Read the wording out of a Word, PDF or text file so it can be edited in
+    the terms box. Nothing is stored; the user reviews it and presses Save."""
+    require_permission(db, current_user, company_id, "settings:manage")
+    from app.utils.terms_file import TermsFileError, extract_terms_text
+    data = file.file.read(MAX_TERMS_FILE_BYTES + 1)
+    if len(data) > MAX_TERMS_FILE_BYTES:
+        raise HTTPException(status_code=422, detail="This file is larger than 5 MB")
+    try:
+        text = extract_terms_text(file.filename or "", data)
+    except TermsFileError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    if len(text) > MAX_TERMS_CHARS:
+        raise HTTPException(status_code=422, detail="This file is too long for a terms section. Please upload only the terms pages.")
+    return {"text": text}
+
+
+# ─── Custom PDF template (own letterhead + header / footer lines) ─────────────
+
+class PdfTemplateText(BaseModel):
+    header_note: str = Field("", max_length=300)
+    footer_note: str = Field("", max_length=150)
+
+
+@router.get("/pdf-template/{company_id}", response_model=PdfTemplateText)
+def get_pdf_template(company_id: uuid.UUID, db: Session = Depends(get_db), _: None = Depends(verify_company_access)):
+    from app.utils.document_pdf import find_pdf_template, parse_template_content
+    row = find_pdf_template(db, company_id)
+    return parse_template_content(row.content) if row else PdfTemplateText()
+
+
+@router.put("/pdf-template/{company_id}", response_model=PdfTemplateText)
+def update_pdf_template(company_id: uuid.UUID, payload: PdfTemplateText, db: Session = Depends(get_db), current_user: User = Depends(get_current_user), _: None = Depends(verify_company_access)):
+    require_permission(db, current_user, company_id, "settings:manage")
+    from app.utils.document_pdf import find_pdf_template
+    row = find_pdf_template(db, company_id)
+    if not row:
+        row = PdfTemplate(company_id=company_id, name="Custom", is_default=True)
+        db.add(row)
+    row.content = json.dumps(payload.model_dump())
+    db.commit()
+    return payload
+
+
+@router.get("/pdf-template/{company_id}/preview")
+def preview_pdf_template(company_id: uuid.UUID, db: Session = Depends(get_db), _: None = Depends(verify_company_access)):
+    """A sample purchase order in the company's current look. Saves nothing."""
+    from app.utils.document_pdf import load_branding_assets, resolve_pdf_branding, resolve_supplier_tax_details
+    from app.utils.pdf_generator import generate_document_pdf
+    from app.workflow_controls import get_default_terms
+    company_name, banner = resolve_pdf_branding(db, company_id)
+    pdf = generate_document_pdf(
+        title="SAMPLE - Purchase Order",
+        party_lines=["Vendor: Sample Vendor", "PO No: SAMPLE-001", "Status: Sample only, not a real order"],
+        table_headers=["Item", "Qty", "Unit", "Rate", "Amount"],
+        table_rows=[["TMT steel bar 16 mm", "10", "MT", "1000", "10000"]],
+        col_widths=[30, 10, 10, 14, 16],
+        totals_lines=["Taxable value: 10000.00", "CGST @ 9%: 900.00", "SGST @ 9%: 900.00", "Total: 11800.00"],
+        terms=get_default_terms(db, company_id, "purchase_order"),
+        company_name=company_name,
+        custom_banner=banner,
+        supplier_lines=resolve_supplier_tax_details(db, company_id),
+        branding=load_branding_assets(db, company_id),
+    )
+    return Response(content=pdf, media_type="application/pdf", headers={"Content-Disposition": 'attachment; filename="sample-document.pdf"'})
 
 
 @router.get("/terms-templates")

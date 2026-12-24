@@ -204,7 +204,7 @@ def _collect_branding_assets(branding):
     """Decode the upload map into embeddable image specs by asset name."""
     assets = {}
     if branding:
-        for name in ("watermark", "logo", "signature", "stamp"):
+        for name in ("watermark", "logo", "signature", "stamp", "letterhead"):
             asset = branding.get(name)
             if not asset:
                 continue
@@ -521,7 +521,10 @@ def generate_document_pdf(
         wm_h = watermark[3]
         wm_x = (595 - wm_w) / 2
         wm_y = (842 - wm_h) / 2 - 10
-    logo = _place_asset(assets, "logo", 180, 60)
+    # The company's own letterhead strip replaces the plain masthead, so the
+    # separate logo is left out: a letterhead already carries it.
+    letterhead = _place_asset(assets, "letterhead", 515, 120)
+    logo = None if letterhead else _place_asset(assets, "logo", 180, 60)
     if logo:
         logo_x = 595 - 50 - logo[2]
         logo_y = 800 - logo[3]
@@ -583,9 +586,18 @@ def generate_document_pdf(
 
     # ── Masthead ──
     y = TOP
+    if letterhead:
+        lh_y = 826 - letterhead[3]
+        state["ops"] += _image_draw_ops(
+            letterhead[0], letterhead[1], (PAGE_W - letterhead[2]) / 2, lh_y, letterhead[2], letterhead[3]
+        )
+        y = lh_y - 14
     if company_name:
-        text(LEFT, y, company_name, "F2", 14)
-        y -= 15
+        # Still printed under a letterhead, smaller: with the GSTIN below it
+        # this is the issuing entity a tax document must identify.
+        size = 10 if letterhead else 14
+        text(LEFT, y, company_name, "F2", size)
+        y -= 12 if letterhead else 15
     for line in supplier_lines:
         for part in _wrap_width(line, "F1", 8.5, WIDTH - (logo[2] + 10 if logo else 0)):
             text(LEFT, y, part, "F1", 8.5, gray=0.3)
@@ -747,6 +759,10 @@ def generate_document_pdf(
         hline(42, gray=0.8, width=0.4)
         text(LEFT, 30, f"Generated {generated}", "F1", 7.5, gray=0.45)
         text(RIGHT, 30, f"Page {p_index + 1} of {total_pages}", "F1", 7.5, gray=0.45, align="right")
+        footer_note = str((branding or {}).get("footer_note") or "")
+        if footer_note:
+            shown = _wrap_width(" ".join(footer_note.split()), "F1", 7.5, WIDTH)[:1]
+            text(PAGE_W / 2, 18, shown[0] if shown else "", "F1", 7.5, gray=0.3, align="center")
         if p_index == 0 and logo:
             ops += _image_draw_ops(logo[0], logo[1], logo_x, logo_y, logo[2], logo[3])
         if p_index == total_pages - 1:
@@ -798,7 +814,7 @@ def generate_document_pdf(
     f2 = add_object(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\n")
 
     image_ids = {}
-    for placed in (watermark, logo, signature, stamp):
+    for placed in (watermark, logo, signature, stamp, letterhead):
         if not placed:
             continue
         name, spec, _w, _h = placed
@@ -827,9 +843,12 @@ def generate_document_pdf(
             + str(f1).encode()
             + b" 0 R /F2 "
             + str(f2).encode()
-            + b" 0 R >> >>"
-            + resources_extra +
-            b"\n"
+            + b" 0 R >>"
+            # Images must sit inside /Resources. Listed after its closing
+            # brackets, viewers never found them and logo, stamp and signature
+            # silently went missing from every document.
+            + resources_extra
+            + b" >>\n"
             b"   /MediaBox [0 0 595 842]\n"
             b"   /Contents "
             + str(cid).encode()
