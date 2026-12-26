@@ -547,8 +547,9 @@ export default function BoqTab() {
                     {open && (
                       <tr className="border-b border-border-custom bg-elevated">
                         <td colSpan={8} className="px-5 py-4">
-                          {/* Milestone editor */}
-                          <div className="flex items-center gap-3 mb-4 text-[10px] text-muted">
+                          {/* Milestone on the left, actions on the right above the figures */}
+                          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                          <div className="flex items-center gap-3 text-[10px] text-muted">
                             <span>Milestone:</span>
                             <input
                               type="number"
@@ -574,12 +575,8 @@ export default function BoqTab() {
                             <span>· {d.item_count} line item(s)</span>
                           </div>
 
-                          {importNotice && (
-                            <div className="mb-3 rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">{importNotice}</div>
-                          )}
-
                           {/* Inline manual entry — D5 (R2-030): typed row POSTs to /boq-documents/{doc_id}/items reusing import validation */}
-                          <div className="flex flex-wrap items-center gap-2 mb-3" onClick={(e) => e.stopPropagation()}>
+                          <div className="flex flex-wrap items-center gap-2 sm:ml-auto" onClick={(e) => e.stopPropagation()}>
                             {canEditBoq && (
                               <button type="button" onClick={() => setImportInto(d.id)} className="px-3 py-1.5 bg-primary text-white text-xs font-bold rounded-lg hover:opacity-90">
                                 Import Excel
@@ -598,8 +595,13 @@ export default function BoqTab() {
                             <button type="button" onClick={() => download(`/budgeting/boq-documents/${d.id}/excel`)} className="px-3 py-1.5 bg-elevated border border-border-custom text-muted text-xs rounded-lg hover:text-foreground">
                               Export Excel
                             </button>
-                            {inlineError && <span className="text-[10px] text-danger">{inlineError}</span>}
                           </div>
+                          </div>
+
+                          {importNotice && (
+                            <div className="mb-3 rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">{importNotice}</div>
+                          )}
+
                           {showInlineRow && (
                             <div className="mb-4 p-3 bg-card border border-border-custom rounded-lg space-y-2" onClick={(e) => e.stopPropagation()}>
                               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2">
@@ -619,7 +621,7 @@ export default function BoqTab() {
                                 <button type="button" onClick={() => { setShowInlineRow(false); setInlineError(null); resetInlineDraft(); }} className="px-3 py-1.5 bg-elevated border border-border-custom text-muted text-xs rounded-lg">
                                   Cancel
                                 </button>
-                                <span className="text-[10px] text-muted">Many lines? Use Import Excel instead.</span>
+                                {inlineError ? <span className="text-[10px] text-danger">{inlineError}</span> : <span className="text-[10px] text-muted">Many lines? Use Import Excel instead.</span>}
                               </div>
                             </div>
                           )}
