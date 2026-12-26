@@ -6,6 +6,7 @@
 // Day Book (every voucher), and a Ledger statement with a running balance.
 // It never changes SiteFlow's own bills or party balances, so nothing is
 // counted twice. Tally's sign: a negative amount is Debit, positive is Credit.
+import SortTh, { type SortState } from "@/components/ui/SortTh";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { getApiHost, readErrorDetail, detailToMessage } from "@/lib/api";
 import { authHeaders, formatDate } from "@/lib/siteflow";
@@ -25,19 +26,6 @@ function Loading({ what }: { what: string }) {
   );
 }
 
-// Click a column heading to sort by it; click again to flip the order.
-type SortState = { key: string; dir: "asc" | "desc" };
-function SortTh({ label, k, sort, onSort, right, className = "" }: { label: string; k: string; sort: SortState; onSort: (s: SortState) => void; right?: boolean; className?: string }) {
-  const on = sort.key === k;
-  return (
-    <th className={`${right ? "text-right" : "text-left"} ${className}`} aria-sort={on ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
-      <button type="button" onClick={() => onSort({ key: k, dir: on ? (sort.dir === "desc" ? "asc" : "desc") : (right ? "desc" : "asc") })}
-        className={`inline-flex items-center gap-1 uppercase cursor-pointer hover:text-foreground ${on ? "text-foreground font-bold" : ""}`}>
-        {label}<span className="text-[9px]">{on ? (sort.dir === "asc" ? "▲" : "▼") : "↕"}</span>
-      </button>
-    </th>
-  );
-}
 // Debit and credit as separate positive numbers (Tally: negative = Dr).
 const drOf = (n: number) => (n < 0 ? -n : 0);
 const crOf = (n: number) => (n > 0 ? n : 0);

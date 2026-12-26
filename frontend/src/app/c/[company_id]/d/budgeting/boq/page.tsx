@@ -14,6 +14,7 @@ import SegmentedTabs from "@/components/ui/Tabs";
 import { EmptyState } from "@/components/ui/EmptyState";
 import Icon from "@/components/marketing/Icon";
 import { TableSkeleton } from "@/components/ui/Skeleton";
+import SortTh, { sortRows, type SortState } from "@/components/ui/SortTh";
 import BoqImportDialog from "@/components/boq/BoqImportDialog";
 import BoqText from "@/components/boq/BoqText";
 import { usePermissions } from "@/context/PermissionsContext";
@@ -21,6 +22,7 @@ import { usePermissions } from "@/context/PermissionsContext";
 // ─── Types ────────────────────────────────────────────────────────────────────
 interface BOQItem {
   id: string;
+  no: number; // position in the client's sheet
   section: string;
   costCode: string;
   item_name: string;
@@ -143,14 +145,21 @@ export default function BOQPage() {
     return items;
   }, [boqItems, filterSection, search]);
 
+  const [lineSort, setLineSort] = useState<SortState>({ key: "no", dir: "asc" });
   const groupedFiltered = useMemo(() => {
     const map: Record<string, BOQItem[]> = {};
     filtered.forEach(i => {
       if (!map[i.section]) map[i.section] = [];
       map[i.section].push(i);
     });
+    // Sections stay where the sheet has them; the lines inside each are sorted.
+    for (const section of Object.keys(map)) {
+      map[section] = sortRows(map[section], lineSort, (i, key) =>
+        key === "code" ? i.costCode : key === "item" ? i.item_name : key === "unit" ? i.unit : key === "qty" ? i.quantity : key === "rate" ? i.rate
+          : key === "amount" ? i.amount : key === "done" ? i.done_pct : key === "work" ? i.work_done : key === "ordered" ? i.ordered_value : i.no);
+    }
     return map;
-  }, [filtered]);
+  }, [filtered, lineSort]);
 
   const afterImport = async (docId: string, message: string) => {
     setShowImport(false);
@@ -202,8 +211,9 @@ export default function BOQPage() {
             progress = Object.fromEntries((Array.isArray(rows) ? rows : []).map((r: any) => [String(r.boq_item_id), r]));
           }
         } catch { /* ignore */ }
-        setBoqItems(items.map((i: any) => ({
+        setBoqItems(items.map((i: any, n: number) => ({
           id: i.id,
+          no: n + 1,
           section: i.section_name || "Uncategorized",
           costCode: i.cost_code || "",
           item_name: i.item_name,
@@ -430,22 +440,23 @@ export default function BOQPage() {
                 <table className="w-full text-xs text-left border-collapse">
                   <thead className="sticky top-0 z-10 bg-background">
                     <tr className="border-b border-border-custom text-muted font-bold uppercase tracking-wider text-[9px]">
-                      <th className="py-3 pl-5 pr-3">Cost Code</th>
-                      <th className="py-3 pr-4">Description</th>
-                      <th className="py-3 px-3 text-center">Unit</th>
-                      <th className="py-3 px-3 text-right">Qty</th>
-                      <th className="py-3 px-3 text-right">Rate (₹)</th>
-                      <th className="py-3 px-3 text-right">BOQ Value</th>
-                      <th className="py-3 px-3 text-right">Done</th>
-                      <th className="py-3 px-3 text-right">Work Done</th>
-                      <th className="py-3 px-3 text-right">Subcon Ordered</th>
+                      <SortTh label="No." k="no" sort={lineSort} onSort={setLineSort} className="py-3 pl-5 pr-2" />
+                      <SortTh label="Cost Code" k="code" sort={lineSort} onSort={setLineSort} className="py-3 pr-3" />
+                      <SortTh label="Description" k="item" sort={lineSort} onSort={setLineSort} className="py-3 pr-4" />
+                      <SortTh label="Unit" k="unit" center sort={lineSort} onSort={setLineSort} className="py-3 px-3" />
+                      <SortTh label="Qty" k="qty" right sort={lineSort} onSort={setLineSort} className="py-3 px-3" />
+                      <SortTh label="Rate (₹)" k="rate" right sort={lineSort} onSort={setLineSort} className="py-3 px-3" />
+                      <SortTh label="BOQ Value" k="amount" right sort={lineSort} onSort={setLineSort} className="py-3 px-3" />
+                      <SortTh label="Done" k="done" right sort={lineSort} onSort={setLineSort} className="py-3 px-3" />
+                      <SortTh label="Work Done" k="work" right sort={lineSort} onSort={setLineSort} className="py-3 px-3" />
+                      <SortTh label="Subcon Ordered" k="ordered" right sort={lineSort} onSort={setLineSort} className="py-3 px-3" />
                       <th className="py-3 pr-5 text-center">Status</th>
                     </tr>
                   </thead>
                   <tbody>
                     {Object.keys(groupedFiltered).length === 0 ? (
                       <tr>
-                        <td colSpan={10} className="p-8">
+                        <td colSpan={11} className="p-8">
                           <EmptyState
                             title={!projectId ? "No active project selected" : boqItems.length ? "Nothing matches your search" : "No BOQ items yet"}
                             description={!projectId ? "Select or create a project to manage its bill of quantities." : boqItems.length ? "Try a different word or section." : "Press Import Excel to bring in the client's sheet, or + Add Item to type the lines."}
@@ -470,7 +481,7 @@ export default function BOQPage() {
                           <React.Fragment key={section}>
                             {/* Section header */}
                             <tr className="border-b border-border-custom">
-                              <td colSpan={10} className="py-2 pl-5 bg-elevated">
+                              <td colSpan={11} className="py-2 pl-5 bg-elevated">
                                 <div className="flex items-center gap-3">
                                   <span className={`text-[9px] font-bold px-2 py-0.5 rounded border ${sColor}`}>{section}</span>
                                   <span className="text-[10px] text-muted">BOQ value {fmt(secBudget)} · Work done {fmt(secDone)}</span>
@@ -482,7 +493,8 @@ export default function BOQPage() {
                               const sb = lineStatus(item);
                               return (
                                 <tr key={item.id} className="align-top border-b border-border-custom hover:bg-elevated transition-colors">
-                                  <td className="py-3 pl-5 pr-3 font-sans text-muted">{item.costCode}</td>
+                                  <td className="py-3 pl-5 pr-2 text-muted">{item.no}</td>
+                                  <td className="py-3 pr-3 font-sans text-muted">{item.costCode}</td>
                                   <td className="py-3 pr-4 text-foreground font-medium"><BoqText text={item.item_name} /></td>
                                   <td className="py-3 px-3 text-center text-muted">{item.unit}</td>
                                   <td className="py-3 px-3 text-right font-sans text-muted">{fmtN(item.quantity)}</td>
@@ -505,7 +517,7 @@ export default function BOQPage() {
                   {boqItems.length > 0 && (
                     <tfoot className="border-t-2 border-border-custom">
                       <tr className="bg-input">
-                        <td colSpan={5} className="py-3 pl-5 font-bold text-foreground text-xs">PROJECT TOTAL</td>
+                        <td colSpan={6} className="py-3 pl-5 font-bold text-foreground text-xs">PROJECT TOTAL</td>
                         <td className="py-3 px-3 text-right font-bold text-foreground font-sans">{fmt(totalBudget)}</td>
                         <td className="py-3 px-3 text-right font-bold text-foreground font-sans">{donePct.toFixed(1)}%</td>
                         <td className="py-3 px-3 text-right font-bold text-foreground font-sans">{fmt(totalWorkDone)}</td>

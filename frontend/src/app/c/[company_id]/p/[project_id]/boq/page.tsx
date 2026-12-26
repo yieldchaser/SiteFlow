@@ -13,6 +13,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import Icon from "@/components/marketing/Icon";
 import { usePermissions } from "@/context/PermissionsContext";
 import FieldHint from "@/components/ui/FieldHint";
+import SortTh, { sortRows, type SortState } from "@/components/ui/SortTh";
 import BoqImportDialog from "@/components/boq/BoqImportDialog";
 import BoqText, { shortBoqName } from "@/components/boq/BoqText";
 
@@ -388,6 +389,7 @@ export default function BoqTab() {
     setImportInto(null);
     setSearch("");
     setExpandedId(docId);
+    setLineSort({ key: "no", dir: "asc" });
     setImportNotice(message);
     await Promise.all([loadDocItems(docId), loadDocs()]);
   };
@@ -402,6 +404,15 @@ export default function BoqTab() {
 
   // Most BOQs quote one rate. The supply and install columns only earn their
   // space when a line uses them.
+  const [lineSort, setLineSort] = useState<SortState>({ key: "no", dir: "asc" });
+  // Each line keeps its number from the client's sheet however it is sorted.
+  const sortedItems = useMemo(
+    () => sortRows(docItems.map((item, i) => ({ item, no: i + 1 })), lineSort, ({ item, no }, key) =>
+      key === "item" ? item.item_name : key === "unit" ? item.unit : key === "qty" ? Number(item.quantity)
+        : key === "rate" ? effectiveUnitRate(item) : key === "amount" ? amountOf(item) : no),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [docItems, lineSort]
+  );
   const hasSplit = docItems.some((i) => Number(i.supply_rate) || Number(i.installation_rate));
 
   const filteredClients = useMemo(() => {
@@ -624,21 +635,21 @@ export default function BoqTab() {
                             <table className="w-full text-[11px] text-left border-collapse">
                               <thead>
                                 <tr className="text-muted uppercase tracking-wider text-[9px] border-b border-border-custom">
-                                  <th className="py-2 pl-1 pr-2 w-8">No.</th>
-                                  <th className="py-2 px-2">Item</th>
-                                  <th className="py-2 px-2 text-center">Unit</th>
-                                  <th className="py-2 px-2 text-right">Qty</th>
-                                  <th className="py-2 px-2 text-right">Rate</th>
+                                  <SortTh label="No." k="no" sort={lineSort} onSort={setLineSort} className="py-2 pl-1 pr-2 w-12" />
+                                  <SortTh label="Item" k="item" sort={lineSort} onSort={setLineSort} className="py-2 px-2" />
+                                  <SortTh label="Unit" k="unit" center sort={lineSort} onSort={setLineSort} className="py-2 px-2" />
+                                  <SortTh label="Qty" k="qty" right sort={lineSort} onSort={setLineSort} className="py-2 px-2" />
+                                  <SortTh label="Rate" k="rate" right sort={lineSort} onSort={setLineSort} className="py-2 px-2" />
                                   {hasSplit && <th className="py-2 px-2 text-right">Supply</th>}
                                   {hasSplit && <th className="py-2 px-2 text-right">Install</th>}
-                                  <th className="py-2 px-2 text-right">Amount</th>
+                                  <SortTh label="Amount" k="amount" right sort={lineSort} onSort={setLineSort} className="py-2 px-2" />
                                   {canEditBoq && <th className="py-2 px-2 w-16" />}
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-white/[0.03]">
-                                {docItems.map((i, n) => lineEditId === i.id ? (
+                                {sortedItems.map(({ item: i, no }) => lineEditId === i.id ? (
                                   <tr key={i.id} className="bg-elevated/50">
-                                    <td className="py-1.5 pl-1 pr-2 text-muted align-top">{n + 1}</td>
+                                    <td className="py-1.5 pl-1 pr-2 text-muted align-top">{no}</td>
                                     <td className="py-1.5 px-2">
                                       <textarea rows={lineDraft.item_name.length > 120 ? 6 : 2} value={lineDraft.item_name} onChange={(e) => setLineDraft({ ...lineDraft, item_name: e.target.value })}
                                         className="w-full bg-input border border-border-custom rounded px-2 py-1 text-foreground" />
@@ -665,7 +676,7 @@ export default function BoqTab() {
                                   </tr>
                                 ) : (
                                   <tr key={i.id} className="align-top">
-                                    <td className="py-1.5 pl-1 pr-2 text-muted">{n + 1}</td>
+                                    <td className="py-1.5 pl-1 pr-2 text-muted">{no}</td>
                                     <td className="py-1.5 px-2 text-foreground">
                                       <BoqText text={i.item_name} />
                                       {i.section_name && (
