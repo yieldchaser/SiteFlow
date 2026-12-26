@@ -329,7 +329,8 @@ def generate_client_report_pdf(
 
 
 def _esc(s: str) -> str:
-    """PDF text-escape parentheses and backslashes, latin1-safe."""
+    """PDF text-escape parentheses and backslashes. The caller encodes to cp1252, the
+    fonts' WinAnsiEncoding, so curly quotes, dashes, \u00b5 and \u00bd print as themselves."""
     return str(s).replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
@@ -563,7 +564,7 @@ def generate_document_pdf(
             x = x - _text_width(value, font, size) / 2
         state["ops"].append(
             (f"BT /{font} {size} Tf {gray:.2f} g 1 0 0 1 {x:.2f} {y:.2f} Tm (".encode("latin1", "replace")
-             + _esc(value).encode("latin1", "replace") + b") Tj ET")
+             + _esc(value).encode("cp1252", "replace") + b") Tj ET")
         )
 
     def hline(y, x1=LEFT, x2=RIGHT, gray=0.75, width=0.6):
@@ -673,7 +674,11 @@ def generate_document_pdf(
             state["y"] = yy - HEAD_H
 
         draw_header()
-        for row in table_rows:
+        # A description too long for one page carries on in further rows; the
+        # figures print once, beside its first lines.
+        MAX_LINES = 50
+
+        def wrapped(row):
             cells = []
             for i, cell in enumerate(row):
                 shown = _format_cell(cell, kinds[i] if i < len(kinds) else "text")
@@ -681,6 +686,10 @@ def generate_document_pdf(
                     cells.append(_wrap_width(shown, "F1", 8.5, widths[i] - 2 * PAD) or [""])
                 else:
                     cells.append([shown])
+            for at in range(0, max((len(c) for c in cells), default=1), MAX_LINES):
+                yield [c[at:at + MAX_LINES] for c in cells]
+
+        for cells in (piece for row in table_rows for piece in wrapped(row)):
             row_h = max(len(c) for c in cells) * LINE_H + 6
             if need(row_h):
                 draw_header()
@@ -810,8 +819,8 @@ def generate_document_pdf(
         content_ids.append(cid)
 
     # Fonts.
-    f1 = add_object(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\n")
-    f2 = add_object(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\n")
+    f1 = add_object(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\n")
+    f2 = add_object(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>\n")
 
     image_ids = {}
     for placed in (watermark, logo, signature, stamp, letterhead):

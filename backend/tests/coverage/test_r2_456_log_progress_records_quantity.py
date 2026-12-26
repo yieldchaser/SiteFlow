@@ -66,7 +66,7 @@ def test_booked_quantity_reaches_task_progress_and_completes(client, db, make_te
     row = next(t for t in tasks if t["id"] == str(task.id))
     assert row["progress"] == 40.0, row
     # booking work moves a not_started task into execution
-    assert row["status"] == "ongoing", row
+    assert row["status"] == "in_progress", row
 
     # cumulative bookkeeping: 40 + 70 = 110 of a 100 cum item caps at 100%
     r2 = client.post(f"/apis/v3/planning/tasks/{task.id}/comments", headers=hdr, json={
@@ -98,4 +98,4 @@ def test_quantity_without_boq_denominator_leaves_progress_to_explicit_patch(clie
     # no BOQ denominator: qty cannot honestly become a percentage...
     assert row["progress"] == 0.0, row
     # ...but starting work still shows
-    assert row["status"] == "ongoing", row
+    assert row["status"] == "in_progress", row

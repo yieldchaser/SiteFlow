@@ -95,6 +95,7 @@ class TaskUpdateRequest(BaseModel):
     status: Optional[str] = None
     priority: Optional[str] = None
     assigned_to: Optional[UUID] = None
+    boq_item_id: Optional[UUID] = None  # null unlinks
     progress: Optional[float] = Field(None, ge=0, le=100)
 
     @field_validator("status")
@@ -557,6 +558,13 @@ def delete_milestone(milestone_id: UUID, db: Session = Depends(get_db), current_
     return {"success": True, "message": "Milestone deleted successfully"}
 
 
+def _check_boq_line(db: Session, boq_item_id: Optional[UUID], project_id: UUID) -> None:
+    if boq_item_id is None:
+        return
+    if not db.query(BOQItem.id).filter(BOQItem.id == boq_item_id, BOQItem.project_id == project_id).first():
+        raise HTTPException(status_code=400, detail="That BOQ line does not belong to this project")
+
+
 @router.post("/tasks", response_model=TaskResponse, status_code=status.HTTP_201_CREATED)
 def create_task(request: TaskCreateRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     project = db.query(Project).filter(Project.id == request.project_id).first()
@@ -571,6 +579,8 @@ def create_task(request: TaskCreateRequest, db: Session = Depends(get_db), curre
         parent = db.query(Task).filter(Task.id == request.parent_id).first()
         if parent and parent.project_id != request.project_id:
             raise HTTPException(status_code=400, detail="Parent task does not belong to the same project")
+
+    _check_boq_line(db, request.boq_item_id, request.project_id)
 
     # Workflow Controls: Entry Controls (creation date window) & Progress Controls
     enforce_entry_creation_window(db, project.company_id, request.start_date)
@@ -632,6 +642,9 @@ def update_task(task_id: UUID, request: TaskUpdateRequest, db: Session = Depends
         task.priority = request.priority
     if request.assigned_to is not None:
         task.assigned_to = request.assigned_to
+    if "boq_item_id" in request.model_fields_set:
+        _check_boq_line(db, request.boq_item_id, project.id)
+        task.boq_item_id = request.boq_item_id
     if request.progress is not None:
         task.progress = request.progress
         if request.status is None:

@@ -5,6 +5,7 @@ import { authHeaders, formatLabel, toLocalISODate, todayLocalISO } from "@/lib/s
 import React, { useState, useEffect, useRef } from "react";
 import { useParams } from "next/navigation";
 import { useProject } from "@/context/ProjectContext";
+import { shortBoqName } from "@/components/boq/BoqText";
 import Icon, { type IconName } from "@/components/marketing/Icon";
 
 import PageShell from "@/components/layout/PageShell";
@@ -410,6 +411,38 @@ export default function GanttSchedulerPage() {
   };
 
   // Load Task Details (checklists, feed/comments)
+  // BOQ lines this site has, so a task's progress can be measured against one.
+  const [boqLines, setBoqLines] = useState<{ id: string; item_name: string; unit: string; quantity: number }[]>([]);
+  const [boqLinkBusy, setBoqLinkBusy] = useState(false);
+  useEffect(() => {
+    if (!projectId) return;
+    let stale = false;
+    setBoqLines([]);
+    fetch(`${getApiHost()}/apis/v3/budgeting/boq?project_id=${projectId}`, { headers: authHeaders() })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((d) => { if (!stale) setBoqLines(Array.isArray(d) ? d : []); })
+      .catch(() => { /* the task still works without a BOQ line */ });
+    return () => { stale = true; };
+  }, [projectId]);
+
+  const linkBoqLine = async (task: Task, boqItemId: string) => {
+    setBoqLinkBusy(true);
+    try {
+      const res = await fetch(`${getApiHost()}/apis/v3/planning/tasks/${task.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", ...(authHeaders() || {}) },
+        body: JSON.stringify({ boq_item_id: boqItemId || null }),
+      });
+      if (!res.ok) { setError((await readErrorDetail(res)) || "Could not link the BOQ line."); return; }
+      setSelectedTask((cur) => (cur && cur.id === task.id ? { ...cur, boq_item_id: boqItemId || undefined } : cur));
+      fetchTasks();
+    } catch {
+      setError("Connection error.");
+    } finally {
+      setBoqLinkBusy(false);
+    }
+  };
+
   const handleOpenDrawer = async (task: Task) => {
     setSelectedTask(task);
     setTodos([]);
@@ -1422,6 +1455,25 @@ export default function GanttSchedulerPage() {
             {/* Content body */}
             <div className="flex-1 p-6 overflow-y-auto space-y-6">
               
+              {boqLines.length > 0 && (
+                <div className="space-y-1.5">
+                  <label htmlFor="task-boq-line" className="text-xs font-bold text-muted uppercase tracking-wider">BOQ line</label>
+                  <select
+                    id="task-boq-line"
+                    value={selectedTask.boq_item_id || ""}
+                    disabled={boqLinkBusy}
+                    onChange={(e) => linkBoqLine(selectedTask, e.target.value)}
+                    className="w-full bg-input border border-border-custom rounded px-3 py-1.5 text-xs text-foreground disabled:opacity-50"
+                  >
+                    <option value="">Not linked</option>
+                    {boqLines.map((b, n) => (
+                      <option key={b.id} value={b.id}>{n + 1}. {shortBoqName(b.item_name)} ({Number(b.quantity).toLocaleString("en-IN")} {b.unit})</option>
+                    ))}
+                  </select>
+                  <p className="text-[10px] text-muted">Pick the line this work belongs to. Progress is then worked out from the quantity you report.</p>
+                </div>
+              )}
+
               {/* 1. Subtask checklist */}
               <div className="space-y-3">
                 <h3 className="text-xs font-bold text-muted uppercase tracking-wider">Checklist</h3>

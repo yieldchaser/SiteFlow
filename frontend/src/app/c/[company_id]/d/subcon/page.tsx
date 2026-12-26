@@ -6,6 +6,7 @@ import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useProject } from "@/context/ProjectContext";
 import { getApiHost, readErrorDetail, detailToMessage} from "@/lib/api";
 import { authHeaders, downloadWithAuth, formatLabel, todayLocalISO, toLocalISODate, formatDate } from "@/lib/siteflow";
+import { shortBoqName } from "@/components/boq/BoqText";
 import Icon from "@/components/marketing/Icon";
 import SubconPerformance from "@/components/SubconPerformance";
 import { isMissingOrDemoTenant, redirectToLogin } from "@/lib/company-guard";
@@ -1427,9 +1428,9 @@ export default function SubconPage() {
                               className="w-full bg-background border border-border-custom rounded px-2.5 py-1.5 text-foreground text-xs focus:outline-none focus:border-primary"
                             >
                               <option value="">Select BOQ item…</option>
-                              {boqItems.map(b => (
+                              {boqItems.map((b, n) => (
                                 <option key={b.id} value={b.id}>
-                                  {b.section_name ? `${b.section_name} - ` : ""}{b.item_name} ({b.unit}) {b.rate ? `• client rate ₹${b.rate}` : ""}
+                                  {n + 1}. {b.section_name ? `${b.section_name} - ` : ""}{shortBoqName(b.item_name)} ({b.unit}) {b.rate ? `• client rate ₹${b.rate}` : ""}
                                 </option>
                               ))}
                             </select>

@@ -311,20 +311,21 @@ class BOQItem(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
     section_name = Column(String(100), nullable=True)
-    item_name = Column(String(255), nullable=False)
+    item_name = Column(Text, nullable=False)  # tender descriptions run to 1,600+ characters
     # R2-334: same width as library_cost_codes.code, so any code the library
     # accepts can be stored on a BOQ item without truncation.
     cost_code = Column(String(100), nullable=True)
     unit = Column(String(50), nullable=False)
     quantity = Column(Numeric(18, 4), nullable=False)
-    rate = Column(Numeric(18, 2), default=0.0, nullable=False)
-    supply_rate = Column(Numeric(18, 2), default=0.0, nullable=False)
-    installation_rate = Column(Numeric(18, 2), default=0.0, nullable=False)
+    rate = Column(Numeric(20, 6), default=0.0, nullable=False)
+    supply_rate = Column(Numeric(20, 6), default=0.0, nullable=False)
+    installation_rate = Column(Numeric(20, 6), default=0.0, nullable=False)
     supply_tax_pct = Column(Numeric(5, 2), default=18.00, nullable=False)
     installation_tax_pct = Column(Numeric(5, 2), default=12.00, nullable=False)
     quantity_float_limit = Column(Integer, default=2, nullable=False)
     amount = Column(Numeric(18, 2), nullable=True)
     boq_document_id = Column(UUID(as_uuid=True), ForeignKey("boq_documents.id", ondelete="SET NULL"), nullable=True)
+    line_no = Column(Integer, nullable=True)  # position in the BOQ, 1 first
     created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
 
 class BOQDocument(Base):

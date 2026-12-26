@@ -1,17 +1,16 @@
-import io
 from datetime import datetime
 from uuid import UUID
 from typing import List, Optional
 from zipfile import BadZipFile
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Response, status
 from sqlalchemy.orm import Session
-from sqlalchemy import select
-from openpyxl import load_workbook
+from sqlalchemy import func, select
 from openpyxl.utils.exceptions import InvalidFileException
 from app.database import get_db
 from app.auth import get_current_user, verify_project_access, get_company_membership, require_permission, require_module_view
 from app.constants import REVENUE_INVOICE_TYPES
 from app.models import BOQItem, BOQDocument, ProjectBudget, Project, Bill, LibraryParty, Task, User, BOQRevision, LibraryCostCode, WorkOrderItem, WorkOrder
+from app.boq_sheet import SAMPLE_LINES, BoqSheetError, read_boq_sheet, write_boq_sheet
 from app.workflow_controls import get_default_terms
 from app.utils.pdf_generator import generate_document_pdf
 from app.utils.document_pdf import resolve_pdf_branding, resolve_supplier_tax_details
@@ -36,6 +35,7 @@ class BOQItemResponse(BaseModel):
     installation_rate: float
     amount: float
     quantity_float_limit: int
+    line_no: Optional[int] = None
 
     class Config:
         from_attributes = True
@@ -121,6 +121,12 @@ def get_boq_progress(project_id: UUID, db: Session = Depends(get_db), current_us
     return out
 
 
+def _in_sheet_order(query):
+    """BOQ lines as the client's sheet lists them. Lines from before line numbers
+    were kept go last, oldest first."""
+    return query.order_by(BOQItem.boq_document_id, BOQItem.line_no.is_(None), BOQItem.line_no, BOQItem.created_at, BOQItem.id)
+
+
 @router.get("/boq", response_model=List[BOQItemResponse])
 def get_boq_items(project_id: UUID, boq_document_id: Optional[UUID] = None, db: Session = Depends(get_db), current_user: User = Depends(get_current_user), _: None = Depends(verify_project_access)):
     # Check if project exists
@@ -132,7 +138,7 @@ def get_boq_items(project_id: UUID, boq_document_id: Optional[UUID] = None, db: 
     q = db.query(BOQItem).filter(BOQItem.project_id == project_id)
     if boq_document_id is not None:
         q = q.filter(BOQItem.boq_document_id == boq_document_id)
-    items = q.all()
+    items = _in_sheet_order(q).all()
     # Cast Numeric types to floats for response model compatibility
     result = []
     for item in items:
@@ -148,18 +154,56 @@ def get_boq_items(project_id: UUID, boq_document_id: Optional[UUID] = None, db: 
             supply_rate=float(item.supply_rate),
             installation_rate=float(item.installation_rate),
             amount=float(item.amount or 0.0) if item.amount is not None else float(item.quantity) * _effective_unit_rate(item.rate, item.supply_rate, item.installation_rate),
-            quantity_float_limit=item.quantity_float_limit
+            quantity_float_limit=item.quantity_float_limit,
+            line_no=item.line_no,
         ))
     return result
 
+XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+@router.get("/boq-sample")
+def download_boq_sample():
+    return Response(
+        content=write_boq_sheet(SAMPLE_LINES, "BOQ sample"), media_type=XLSX_TYPE,
+        headers={"Content-Disposition": 'attachment; filename="BOQ_sample.xlsx"'},
+    )
+
+
+def _refuse_if_lines_in_use(db: Session, item_ids: list) -> None:
+    """Deleting a line that tasks or work orders measure against silently unlinks
+    them (ON DELETE SET NULL), losing progress and subcontractor billing."""
+    if not item_ids:
+        return
+    tasks = db.query(Task).filter(Task.boq_item_id.in_(item_ids)).count()
+    orders = db.query(WorkOrderItem).filter(WorkOrderItem.boq_item_id.in_(item_ids)).count()
+    if tasks or orders:
+        parts = []
+        if tasks:
+            parts.append(f"{tasks} task{'s' if tasks != 1 else ''}")
+        if orders:
+            parts.append(f"{orders} work order line{'s' if orders != 1 else ''}")
+        raise HTTPException(
+            status_code=409,
+            detail=f"The present BOQ lines are used by {' and '.join(parts)}, so they cannot be replaced. Edit the lines instead, or add the new sheet to them.",
+        )
+
+
+# Not async: reading the sheet and saving it would hold up every other user.
 @router.post("/boq/import", status_code=status.HTTP_201_CREATED)
-async def import_boq(
+def import_boq(
     project_id: UUID = Form(...),
     file: UploadFile = File(...),
     boq_document_id: Optional[UUID] = Form(None),
+    title: Optional[str] = Form(None),
+    replace: bool = Form(False),
+    preview: bool = Form(False),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user)
 ):
+    """Bring a BOQ sheet into a BOQ document. ``preview`` reads it and says what
+    would happen without saving. Without a document, one is made for the sheet:
+    lines outside any document could not be printed or billed against."""
     # project_id here comes from multipart form data (not the URL path/query),
     # so it can't share a value with a plain Depends(verify_project_access)
     # sub-dependency; verify membership inline once the project is loaded instead.
@@ -171,164 +215,87 @@ async def import_boq(
     from app.office_projects import refuse_on_office
     refuse_on_office(db, project.id, "BOQs")
 
-    if not file.filename.endswith(('.xlsx', '.xlsm')):
-        raise HTTPException(status_code=400, detail="Only .xlsx or .xlsm Excel files are supported")
+    doc = None
+    if boq_document_id is not None:
+        doc = db.query(BOQDocument).filter(BOQDocument.id == boq_document_id, BOQDocument.project_id == project_id).first()
+        if not doc:
+            raise HTTPException(status_code=404, detail="BOQ document not found")
 
+    filename = file.filename or ""
+    if not filename.lower().endswith(('.xlsx', '.xlsm')):
+        raise HTTPException(status_code=400, detail="Only .xlsx or .xlsm Excel files are supported. In Excel, use Save As and choose Excel Workbook (.xlsx).")
     try:
-        contents = await file.read()
-        wb = load_workbook(filename=io.BytesIO(contents), read_only=True)
-        sheet = wb.active
-        if not sheet:
-            raise HTTPException(status_code=400, detail="Excel file is empty")
+        sheet = read_boq_sheet(file.file.read())
+    except BoqSheetError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except (InvalidFileException, BadZipFile, KeyError):
+        # R2-453: a corrupt or fake .xlsx is a user error, not a 500.
+        raise HTTPException(status_code=400, detail="Uploaded file could not be read as an Excel (.xlsx) file. Please upload a valid BOQ Excel export.")
 
-        # Parse header row (assume first row has headers). R2-453: a sheet
-        # with zero rows makes next() raise StopIteration, which used to
-        # escape the handler as a 500 instead of the empty-file 400 below.
-        header_row = next(sheet.iter_rows(values_only=True), None)
-        if header_row is None:
-            raise HTTPException(status_code=400, detail="Excel file is empty")
-        headers = {}
-        for idx, val in enumerate(header_row):
-            if val:
-                headers[str(val).strip().lower()] = idx
-
-        # Required columns check
-        name_col = next((headers[k] for k in ["item_name", "item", "description", "name"] if k in headers), None)
-        qty_col = next((headers[k] for k in ["qty", "quantity"] if k in headers), None)
-        unit_col = headers.get("unit")
-        rate_col = next((headers[k] for k in ["rate", "unit_rate"] if k in headers), None)
-        
-        # Optional split rates
-        supply_rate_col = headers.get("supply_rate")
-        install_rate_col = next((headers[k] for k in ["installation_rate", "install_rate"] if k in headers), None)
-        section_col = next((headers[k] for k in ["section", "section_name"] if k in headers), None)
-        cost_code_col = next((headers[k] for k in ["cost_code", "cost code"] if k in headers), None)
-
-        if name_col is None or qty_col is None or unit_col is None or (rate_col is None and supply_rate_col is None):
+    # R2-334: every non-empty cost code must exist in the company's Cost
+    # Code Library. Otherwise one spreadsheet typo silently forks a sixth
+    # code that never rolls up with the rest.
+    codes = {ln.cost_code for ln in sheet.lines if ln.cost_code}
+    if codes:
+        known = {code for (code,) in db.query(LibraryCostCode.code).filter(
+            LibraryCostCode.company_id == project.company_id, LibraryCostCode.code.in_(codes),
+        ).all()}
+        if codes - known:
             raise HTTPException(
                 status_code=400,
-                detail="Invalid headers. Excel must contain: Description/Item Name, Qty, Unit, and Rate (or Supply Rate)."
+                detail="Unknown cost codes (add them to the Cost Code Library first): " + ", ".join(sorted(codes - known)),
             )
 
-        imported_count = 0
-        skipped_count = 0
-        skipped_details = []
-        total_amount = 0.0
-        pending_items = []
-        cost_codes_seen = set()
+    def line_amount(ln):
+        # R2-451: a row quoting a composite rate alongside its supply/install
+        # split is charged once, not twice.
+        return round(ln.quantity * _effective_unit_rate(ln.rate, ln.supply_rate, ln.installation_rate), 2)
 
-        # R2-450: a partially imported BOQ must never be reported like a
-        # complete one, so every dropped row is counted and explained.
-        for offset, row in enumerate(sheet.iter_rows(values_only=True)):
-            row_no = offset + 1  # 1-based spreadsheet row number
-            if offset == 0:
-                continue
+    existing = db.query(BOQItem).filter(BOQItem.boq_document_id == doc.id).all() if doc else []
+    result = {
+        "success": True,
+        "imported_count": len(sheet.lines),
+        # R2-450: a partial import must never be reported like a complete one.
+        "skipped_count": len(sheet.skipped),
+        "warnings": sheet.skipped,
+        "notes": sheet.notes,
+        "total_estimated_cost": round(sum(line_amount(ln) for ln in sheet.lines), 2),
+        "existing_count": len(existing),
+        "boq_document_id": str(doc.id) if doc else None,
+    }
+    if preview:
+        result["sample"] = [
+            {"item_name": ln.item_name, "unit": ln.unit, "quantity": ln.quantity, "rate": ln.rate, "amount": line_amount(ln)}
+            for ln in sheet.lines[:5]
+        ]
+        return result
+    if not sheet.lines:
+        return result
 
-            item_name = row[name_col]
-            if not item_name:
-                # A fully blank row is sheet padding, not lost data; a row
-                # that carries quantities under a blank name cell (merged
-                # cells) would otherwise vanish from the totals unseen.
-                if any(v is not None and str(v).strip() for v in row):
-                    skipped_count += 1
-                    skipped_details.append(f"Row {row_no}: item name is blank, skipped")
-                continue
-
-            qty_val = row[qty_col]
-            unit_val = row[unit_col]
-            rate_val = row[rate_col] if rate_col is not None else 0.0
-            supply_val = row[supply_rate_col] if supply_rate_col is not None else 0.0
-            install_val = row[install_rate_col] if install_rate_col is not None else 0.0
-
-            try:
-                quantity = float(qty_val) if qty_val is not None else 0.0
-                rate = float(rate_val) if rate_val is not None else 0.0
-                supply_rate = float(supply_val) if supply_val is not None else 0.0
-                installation_rate = float(install_val) if install_val is not None else 0.0
-            except (TypeError, ValueError):
-                # TypeError included: float() raises it (not ValueError) on
-                # datetime or None-typed cell objects, which used to abort
-                # the whole import with a 500 instead of skipping the row.
-                skipped_count += 1
-                skipped_details.append(f"Row {row_no}: quantity or rate is not numeric ({qty_val!r}), skipped")
-                continue
-
-            section_name = str(row[section_col]).strip() if (section_col is not None and row[section_col]) else None
-            cost_code_val = str(row[cost_code_col]).strip() if (cost_code_col is not None and row[cost_code_col]) else None
-            unit = str(unit_val).strip() if unit_val else "Nos"
-
-            # Enforce quantity float limit (rounding base)
-            float_limit = 2
-            if unit.lower() in ("kg", "ton", "t", "steel"):
-                float_limit = 3
-            elif unit.lower() in ("no", "nos", "brick", "bag", "bags"):
-                float_limit = 0
-
-            # R2-451: a row quoting a composite rate alongside its
-            # supply/install split is charged once, not twice.
-            amount = quantity * _effective_unit_rate(rate, supply_rate, installation_rate)
-            total_amount += amount
-
-            boq_item = BOQItem(
-                project_id=project_id,
-                boq_document_id=boq_document_id,
-                section_name=section_name,
-                cost_code=cost_code_val,
-                item_name=str(item_name).strip(),
-                unit=unit,
-                quantity=quantity,
-                rate=rate,
-                supply_rate=supply_rate,
-                installation_rate=installation_rate,
-                quantity_float_limit=float_limit,
-                amount=amount
-            )
-            pending_items.append(boq_item)
-            imported_count += 1
-            if cost_code_val:
-                cost_codes_seen.add(cost_code_val)
-
-        # R2-334: every non-empty cost code must exist in the company's Cost
-        # Code Library. Otherwise one spreadsheet typo silently forks a sixth
-        # code that never rolls up with the rest.
-        if cost_codes_seen:
-            known_codes = set(
-                code for (code,) in db.query(LibraryCostCode.code).filter(
-                    LibraryCostCode.company_id == project.company_id,
-                    LibraryCostCode.code.in_(cost_codes_seen),
-                ).all()
-            )
-            unknown_codes = sorted(cost_codes_seen - known_codes)
-            if unknown_codes:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Unknown cost codes (add them to the Cost Code Library first): " + ", ".join(unknown_codes),
-                )
-
-        for boq_item in pending_items:
-            db.add(boq_item)
-
-        db.commit()
-        return {
-            "success": True,
-            "imported_count": imported_count,
-            "skipped_count": skipped_count,
-            "warnings": skipped_details,
-            "total_estimated_cost": total_amount
-        }
-
-    except HTTPException:
-        db.rollback()
-        raise
-    except (InvalidFileException, BadZipFile):
-        # R2-453: a corrupt or fake .xlsx is a user error. openpyxl's raw
-        # message ("File is not a zip file") used to surface as
-        # 500 "Import failed: File is not a zip file".
-        db.rollback()
-        raise HTTPException(status_code=400, detail="Uploaded file could not be read as an Excel (.xlsx) file. Please upload a valid BOQ Excel export.")
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(status_code=500, detail=f"Import failed: {str(e)}")
+    if replace and existing:
+        _refuse_if_lines_in_use(db, [i.id for i in existing])
+        for item in existing:
+            db.delete(item)
+        existing = []
+    if doc is None:
+        stem = filename.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        doc = BOQDocument(
+            project_id=project_id, title=((title or "").strip() or stem or "BOQ")[:255],
+            terms=get_default_terms(db, project.company_id, "boq"),
+        )
+        db.add(doc)
+    db.flush()
+    start = max([i.line_no or 0 for i in existing] + [len(existing)])
+    for n, ln in enumerate(sheet.lines, start=1):
+        db.add(BOQItem(
+            project_id=project_id, boq_document_id=doc.id, line_no=start + n,
+            section_name=ln.section_name, cost_code=ln.cost_code, item_name=ln.item_name, unit=ln.unit,
+            quantity=ln.quantity, rate=ln.rate, supply_rate=ln.supply_rate, installation_rate=ln.installation_rate,
+            quantity_float_limit=_unit_float_limit(ln.unit), amount=line_amount(ln),
+        ))
+    result["boq_document_id"] = str(doc.id)
+    db.commit()
+    return result
 
 @router.post("/allocation", response_model=BudgetResponse)
 def allocate_project_budgets(
@@ -557,12 +524,6 @@ def create_boq_item(doc_id: UUID, req: BOQItemCreate, db: Session = Depends(get_
         if not known:
             raise HTTPException(status_code=400, detail="Unknown cost code (add it to the Cost Code Library first)")
 
-    float_limit = 2
-    if req.unit.lower() in ("kg", "ton", "t", "steel"):
-        float_limit = 3
-    elif req.unit.lower() in ("no", "nos", "brick", "bag", "bags"):
-        float_limit = 0
-
     amount = req.quantity * _effective_unit_rate(req.rate, req.supply_rate, req.installation_rate)
     item = BOQItem(
         project_id=doc.project_id,
@@ -575,8 +536,9 @@ def create_boq_item(doc_id: UUID, req: BOQItemCreate, db: Session = Depends(get_
         rate=req.rate,
         supply_rate=req.supply_rate,
         installation_rate=req.installation_rate,
-        quantity_float_limit=float_limit,
+        quantity_float_limit=_unit_float_limit(req.unit),
         amount=amount,
+        line_no=(db.query(func.max(BOQItem.line_no)).filter(BOQItem.boq_document_id == doc.id).scalar() or 0) + 1,
     )
     db.add(item)
     db.commit()
@@ -594,6 +556,7 @@ def create_boq_item(doc_id: UUID, req: BOQItemCreate, db: Session = Depends(get_
         installation_rate=float(item.installation_rate),
         amount=float(item.amount),
         quantity_float_limit=item.quantity_float_limit,
+        line_no=item.line_no,
     )
 
 
@@ -681,6 +644,7 @@ def update_boq_item(item_id: UUID, req: BOQItemPatch, db: Session = Depends(get_
         installation_rate=float(item.installation_rate),
         amount=float(item.amount),
         quantity_float_limit=item.quantity_float_limit,
+        line_no=item.line_no,
     )
 
 
@@ -740,23 +704,26 @@ def get_boq_document_pdf(doc_id: UUID, db: Session = Depends(get_db), current_us
         f"Title: {doc.title}",
         # Defence in depth: legacy rows may hold done > total; never print
         # an impossible milestone count on the client-facing document.
-        f"Milestones: {min(doc.milestone_done, doc.milestone_total)} / {doc.milestone_total}",
+        *([f"Milestones: {min(doc.milestone_done, doc.milestone_total)} / {doc.milestone_total}"] if doc.milestone_total else []),
     ]
 
-    items = db.query(BOQItem).filter(BOQItem.boq_document_id == doc.id).all()
-    table_headers = ["Section", "Item", "Unit", "Qty", "Rate", "Amount"]
-    col_widths = [14, 30, 8, 10, 14, 14]
+    items = _in_sheet_order(db.query(BOQItem).filter(BOQItem.boq_document_id == doc.id)).all()
+    # Most tender sheets have no sections; the space goes to the description.
+    has_sections = any(i.section_name for i in items)
+    table_headers = ["No.", *(["Section"] if has_sections else []), "Item", "Unit", "Qty", "Rate", "Amount"]
+    col_widths = [6, *([13] if has_sections else []), 35 if has_sections else 46, 9, 10, 15, 17]
     table_rows = []
     boq_value = 0.0
-    for it in items:
+    for n, it in enumerate(items, start=1):
         amt = _item_amount(it)
         boq_value += amt
         table_rows.append([
-            it.section_name or "",
+            str(n),
+            *([it.section_name or ""] if has_sections else []),
             it.item_name,
             it.unit,
             str(it.quantity),
-            str(it.rate),
+            str(_effective_unit_rate(it.rate, it.supply_rate, it.installation_rate)),
             f"{amt:.2f}",
         ])
     if not table_rows:
@@ -788,6 +755,28 @@ def get_boq_document_pdf(doc_id: UUID, db: Session = Depends(get_db), current_us
         content=pdf_bytes,
         media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="{filename}"'},
+    )
+
+
+@router.get("/boq-documents/{doc_id}/excel")
+def get_boq_document_excel(doc_id: UUID, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    doc = db.query(BOQDocument).filter(BOQDocument.id == doc_id).first()
+    project = db.query(Project).filter(Project.id == doc.project_id).first() if doc else None
+    if not project:
+        raise HTTPException(status_code=404, detail="BOQ document not found")
+    get_company_membership(db, current_user, project.company_id)
+    require_module_view(db, current_user, project.company_id, "budgeting")
+    items = _in_sheet_order(db.query(BOQItem).filter(BOQItem.boq_document_id == doc.id)).all()
+    from app.utils.document_pdf import pdf_filename
+    filename = pdf_filename("BOQ", doc.title or str(doc.id)).rsplit(".", 1)[0] + ".xlsx"
+    return Response(
+        content=write_boq_sheet([{
+            "section_name": i.section_name, "item_name": i.item_name, "cost_code": i.cost_code, "unit": i.unit,
+            "quantity": float(i.quantity), "rate": float(i.rate), "supply_rate": float(i.supply_rate),
+            "installation_rate": float(i.installation_rate), "amount": _item_amount(i),
+        } for i in items]),
+        media_type=XLSX_TYPE,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 

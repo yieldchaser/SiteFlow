@@ -324,13 +324,16 @@ export function getHelpCategories(companyId: string): HelpCategory[] {
                 <Link className="help-link" href={c(companyId, "/projects")}>
                   "Projects"
                 </Link>
-                , go to its BOQ tab and press "+ BOQ". Give the BOQ a title and choose the client.
+                , go to its BOQ tab and press "Import Excel". Choose the sheet your client sent. It needs columns for the item, unit, quantity and rate, and there is a sample sheet to download if you want to see the layout.
               </p>
               <p className="mt-2">
-                Open the BOQ you created and use "Import Excel items into this BOQ" to upload a .xlsx or .xlsm sheet with columns for item description, quantity, unit and rate (or supply and installation rates), with optional section names and cost codes. You can also type lines one by one with "+ Add Item".
+                Choose an existing BOQ or make a new one. SiteFlow shows how many items it found and the total value. Check that against your sheet, then press "Bring in".
               </p>
               <p className="mt-2">
-                The import checks each cost code against your library and tells you how many lines were imported and which were skipped.
+                If the client sends a revised sheet, import it into the same BOQ and choose whether to replace the old items or add to them. "Export Excel" and "Download PDF" give you a copy to send out. You can also type lines one by one with "+ Add Item".
+              </p>
+              <p className="mt-2">
+                The import checks each cost code against your library and lists any row it could not read.
               </p>
             </>
           ),

@@ -1,7 +1,7 @@
 "use client";
 import Badge, { type BadgeTone } from "@/components/ui/Badge";
 import UnitInput from "@/components/UnitInput";
-import { getApiHost, detailToMessage} from "@/lib/api";
+import { getApiHost } from "@/lib/api";
 import { authHeaders, formatDate } from "@/lib/siteflow";
 
 import React, { useState, useEffect, useMemo } from "react";
@@ -13,6 +13,10 @@ import PageHeader from "@/components/PageHeader";
 import SegmentedTabs from "@/components/ui/Tabs";
 import { EmptyState } from "@/components/ui/EmptyState";
 import Icon from "@/components/marketing/Icon";
+import { TableSkeleton } from "@/components/ui/Skeleton";
+import BoqImportDialog from "@/components/boq/BoqImportDialog";
+import BoqText from "@/components/boq/BoqText";
+import { usePermissions } from "@/context/PermissionsContext";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 interface BOQItem {
@@ -84,11 +88,13 @@ export default function BOQPage() {
   const companyId = params?.company_id as string;
   const { activeProjectId } = useProject();
   const projectId = activeProjectId;
+  const { can } = usePermissions();
+  const canEditBoq = can("budgeting:edit");
 
   const [tab, setTab] = useState<"boq" | "variance" | "revisions">("boq");
   const [boqItems, setBoqItems] = useState<BOQItem[]>([]);
-  const [fileState, setFile] = useState<File | null>(null);
-  const [importing, setImporting] = useState(false);
+  const [loadingBoq, setLoadingBoq] = useState(true);
+  const [showImport, setShowImport] = useState(false);
   const [importMsg, setImportMsg] = useState("");
   const [search, setSearch] = useState("");
   const [filterSection, setFilterSection] = useState("All");
@@ -146,38 +152,14 @@ export default function BOQPage() {
     return map;
   }, [filtered]);
 
-  // picked: the file chosen from the header button. State set in the same
-  // handler is not visible yet, so it is passed straight in.
-  const handleImport = async (e: React.FormEvent | null, picked?: File) => {
-    e?.preventDefault();
-    const file = picked ?? fileState;
-    if (!file) return;
-    setImporting(true);
-    const formData = new FormData();
-    formData.append("project_id", projectId);
-    formData.append("file", file);
-    try {
-      const res = await fetch(`${getApiHost()}/apis/v3/budgeting/boq/import`, { method: "POST", headers: authHeaders(), body: formData });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        // R2-450: report dropped rows so a partial import can't pass as complete.
-        const skippedCount = typeof data.skipped_count === "number" ? data.skipped_count : 0;
-        const skipWarnings: string[] = Array.isArray(data.warnings) ? data.warnings : [];
-        setImportMsg(
-          skippedCount > 0
-            ? `BOQ imported: ${data.imported_count} row(s) kept, ${skippedCount} skipped. ${skipWarnings.join(" ")}`
-            : "BOQ imported successfully!"
-        );
-        setFile(null);
-        await loadBoq();
-      } else {
-        setImportMsg(detailToMessage(data.detail, "Import failed."));
-      }
-    } catch {
-      setImportMsg("Import failed: backend not reachable. The BOQ was not modified.");
-    } finally {
-      setImporting(false);
-    }
+  const afterImport = async (docId: string, message: string) => {
+    setShowImport(false);
+    setTab("boq");
+    setSearch("");
+    setFilterSection("All");
+    setImportMsg(message);
+    if (docId) setSelectedDocId(docId);
+    await loadBoq();
   };
 
   // ── Budget revision history (real) ──
@@ -203,7 +185,7 @@ export default function BOQPage() {
         const docs = await dres.json();
         const list: BOQDocumentLite[] = Array.isArray(docs) ? docs : [];
         setDocuments(list);
-        if (list.length && !selectedDocId) setSelectedDocId(list[0].id);
+        setSelectedDocId((cur) => (list.some((d) => d.id === cur) ? cur : list[0]?.id || ""));
       }
     } catch { /* ignore */ }
 
@@ -241,10 +223,15 @@ export default function BOQPage() {
 
   useEffect(() => {
     if (!projectId) return;
+    let stale = false;
+    setLoadingBoq(true);
+    setImportMsg("");
     (async () => {
       await loadBoq();
+      if (!stale) setLoadingBoq(false);
       await fetchRevisions();
     })();
+    return () => { stale = true; };
   }, [projectId]);
 
   const handleRecordRevision = async (e: React.FormEvent) => {
@@ -342,10 +329,11 @@ export default function BOQPage() {
             <Badge tone="info" className="font-bold">{donePct.toFixed(1)}% work done</Badge>
           )}
           {/* Import trigger */}
-          <label className="px-3.5 py-1.5 bg-primary text-white text-xs font-bold rounded-lg hover:opacity-90 cursor-pointer transition-all inline-flex items-center gap-1.5">
-            <Icon name="arrow_up" className="w-3.5 h-3.5" /> Import Excel
-            <input id="boq-upload" type="file" accept=".xlsx,.xlsm" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) { handleImport(null, f); e.target.value = ""; } }} />
-          </label>
+          {projectId && canEditBoq && (
+            <button type="button" onClick={() => setShowImport(true)} disabled={loadingBoq} className="px-3.5 py-1.5 bg-primary text-white text-xs font-bold rounded-lg hover:opacity-90 cursor-pointer transition-all inline-flex items-center gap-1.5 disabled:opacity-40">
+              <Icon name="arrow_up" className="w-3.5 h-3.5" /> Import Excel
+            </button>
+          )}
         </div>
       </PageHeader>
 
@@ -374,6 +362,9 @@ export default function BOQPage() {
                   description="Select a project from the top dropdown to view and manage its Bill of Quantities."
                 />
               )}
+              {importMsg && (
+                <div className="mx-5 mt-3 rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">{importMsg}</div>
+              )}
               {/* Filters */}
               <div className="flex items-center gap-3 px-5 py-3 border-b border-border-custom shrink-0">
                 <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search item, code, section..." className="flex-1 bg-input border border-border-custom rounded-lg px-3 py-1.5 text-xs text-foreground placeholder-muted" />
@@ -394,7 +385,7 @@ export default function BOQPage() {
                     {showInlineD ? "Cancel" : "+ Add Item"}
                   </button>
                   {!selectedDocId && documents.length > 0 && <span className="text-[10px] text-warning">Select a BOQ document to add items</span>}
-                  {documents.length === 0 && projectId && (
+                  {!loadingBoq && documents.length === 0 && projectId && (
                     <span className="text-[10px] text-muted">
                       Items go into a BOQ document. <Link href={`/c/${companyId}/p/${projectId}/boq`} className="text-primary font-semibold hover:underline">Create one in the project BOQ</Link> or import an Excel file.
                     </span>
@@ -435,6 +426,7 @@ export default function BOQPage() {
 
               {/* Table */}
               <div className="flex-1 overflow-auto">
+                {projectId && loadingBoq ? <TableSkeleton rows={6} cols={8} /> : (
                 <table className="w-full text-xs text-left border-collapse">
                   <thead className="sticky top-0 z-10 bg-background">
                     <tr className="border-b border-border-custom text-muted font-bold uppercase tracking-wider text-[9px]">
@@ -455,21 +447,17 @@ export default function BOQPage() {
                       <tr>
                         <td colSpan={10} className="p-8">
                           <EmptyState
-                            title={!projectId ? "No active project selected" : "No BOQ items uploaded"}
-                            description={!projectId ? "Select or create a project to manage its bill of quantities." : "Upload your BOQ spreadsheet (.xlsx or .csv) or add line items manually."}
+                            title={!projectId ? "No active project selected" : boqItems.length ? "Nothing matches your search" : "No BOQ items yet"}
+                            description={!projectId ? "Select or create a project to manage its bill of quantities." : boqItems.length ? "Try a different word or section." : "Press Import Excel to bring in the client's sheet, or + Add Item to type the lines."}
                             action={!projectId ? {
                               label: "View Projects",
                               href: `/c/${companyId}/projects`,
                               icon: "building",
-                            } : documents.length === 0 ? {
+                            } : boqItems.length === 0 && canEditBoq ? {
                               label: "Import Excel",
-                              onClick: () => document.getElementById("boq-upload")?.click(),
+                              onClick: () => setShowImport(true),
                               icon: "add",
-                            } : {
-                              label: "Add Item",
-                              onClick: () => setShowInlineD(true),
-                              icon: "add",
-                            }}
+                            } : undefined}
                           />
                         </td>
                       </tr>
@@ -493,9 +481,9 @@ export default function BOQPage() {
                             {items.map(item => {
                               const sb = lineStatus(item);
                               return (
-                                <tr key={item.id} className="border-b border-border-custom hover:bg-elevated transition-colors">
+                                <tr key={item.id} className="align-top border-b border-border-custom hover:bg-elevated transition-colors">
                                   <td className="py-3 pl-5 pr-3 font-sans text-muted">{item.costCode}</td>
-                                  <td className="py-3 pr-4 text-foreground font-medium">{item.item_name}</td>
+                                  <td className="py-3 pr-4 text-foreground font-medium"><BoqText text={item.item_name} /></td>
                                   <td className="py-3 px-3 text-center text-muted">{item.unit}</td>
                                   <td className="py-3 px-3 text-right font-sans text-muted">{fmtN(item.quantity)}</td>
                                   <td className="py-3 px-3 text-right font-sans text-muted">{fmtN(item.rate)}</td>
@@ -527,6 +515,7 @@ export default function BOQPage() {
                     </tfoot>
                   )}
                 </table>
+                )}
               </div>
             </div>
           )}
@@ -703,27 +692,22 @@ export default function BOQPage() {
                 ))}
               </div>
 
-              {/* Import trigger for BOQ */}
-              <div className="bg-input border border-dashed border-border-custom rounded-md p-5 text-center space-y-2">
-                <div className="text-xs font-bold text-muted">Import New BOQ / Revised Budget</div>
-                <div className="text-[10px] text-muted">Upload an Excel (.xlsx) with columns: item_name, unit, qty, rate, cost_code</div>
-                {importMsg && <div className="text-xs text-success">{importMsg}</div>}
-                <form onSubmit={handleImport} className="flex justify-center gap-2">
-                  <label className="px-4 py-2 bg-elevated border border-border-custom text-muted text-xs rounded-lg cursor-pointer hover:bg-elevated/70">
-                    {fileState ? fileState.name : "Select Excel File"}
-                    <input type="file" accept=".xlsx,.xlsm" className="hidden" onChange={e => { if (e.target.files?.[0]) setFile(e.target.files[0]); }} />
-                  </label>
-                  <button type="submit" disabled={!fileState || importing}
-                    className="px-4 py-2 bg-primary text-white text-xs font-bold rounded-lg disabled:opacity-40 hover:opacity-90">
-                    {importing ? "Importing..." : "Import & Commit"}
+              {canEditBoq && projectId && (
+                <div className="bg-input border border-dashed border-border-custom rounded-md p-5 text-center space-y-2">
+                  <div className="text-xs font-bold text-muted">Received a revised BOQ from the client?</div>
+                  <button type="button" onClick={() => setShowImport(true)} className="px-4 py-2 bg-primary text-white text-xs font-bold rounded-lg hover:opacity-90">
+                    Import Excel
                   </button>
-                </form>
-              </div>
+                </div>
+              )}
             </div>
           )}
         </div>
         </PageShell>
       </div>
+      {showImport && projectId && (
+        <BoqImportDialog projectId={projectId} docs={documents} initialDocId={selectedDocId} onClose={() => setShowImport(false)} onImported={afterImport} />
+      )}
     </div>
   );
 }

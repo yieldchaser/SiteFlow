@@ -277,12 +277,10 @@ export function startHereCategory(companyId: string): HelpCategory {
               <strong>BOQ.</strong> Open the project and go to its BOQ tab.
             </p>
             <Steps>
-              <li>Press + BOQ, give it a title (for example BOQ for Tower A) and choose the client.</li>
-              <li>Open the BOQ you created.</li>
-              <li>
-                Either press + Add Item and type each line (section, item, cost code, unit, quantity, rate), or use
-                Import Excel items into this BOQ to upload a .xlsx or .xlsm sheet.
-              </li>
+              <li>Press Import Excel and choose the sheet your client sent.</li>
+              <li>Pick the BOQ it belongs to, or make a new one.</li>
+              <li>Check the number of items and the total, then press Bring in.</li>
+              <li>No sheet? Press + BOQ, give it a title, open it and type each line with + Add Item.</li>
             </Steps>
             <p className="mt-2">
               <strong>Budget.</strong> Open <L to="/d/budget">Budget</L>{" "}from the sidebar (under Finance &amp;

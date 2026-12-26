@@ -1,5 +1,5 @@
 "use client";
-import { readErrorDetail, detailToMessage} from "@/lib/api";
+import { readErrorDetail } from "@/lib/api";
 import UnitInput from "@/components/UnitInput";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
@@ -13,6 +13,8 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import Icon from "@/components/marketing/Icon";
 import { usePermissions } from "@/context/PermissionsContext";
 import FieldHint from "@/components/ui/FieldHint";
+import BoqImportDialog from "@/components/boq/BoqImportDialog";
+import BoqText, { shortBoqName } from "@/components/boq/BoqText";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 type BOQDocument = {
@@ -42,15 +44,6 @@ type BOQItemLine = {
 };
 
 type Party = { id: string; name: string; party_type: string | null };
-
-// Response body of POST /budgeting/boq/import (R2-450 contract).
-type BOQImportResult = {
-  success: boolean;
-  imported_count: number;
-  skipped_count: number;
-  warnings: string[];
-  total_estimated_cost: number;
-};
 
 const UNCAT = "Uncategorized";
 
@@ -88,9 +81,9 @@ export default function BoqTab() {
   // Expanded doc items
   const [docItems, setDocItems] = useState<BOQItemLine[]>([]);
   const [docItemsLoading, setDocItemsLoading] = useState(false);
-  const [docFile, setDocFile] = useState<File | null>(null);
-  const [docImporting, setDocImporting] = useState(false);
-  const [importNotice, setImportNotice] = useState<{ tone: "ok" | "warn"; text: string } | null>(null);
+  // null: closed. "": into a new BOQ. Otherwise the BOQ to bring lines into.
+  const [importInto, setImportInto] = useState<string | null>(null);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
 
   // Inline manual entry — D5 (R2-030): POST /boq-documents/{doc_id}/items reuses import's BOQItemCreate + R2-334 cost-code gate
   const [showInlineRow, setShowInlineRow] = useState(false);
@@ -168,7 +161,7 @@ export default function BoqTab() {
     return r || (Number(i.supply_rate) || 0) + (Number(i.installation_rate) || 0);
   };
 
-  const amountOf = (i: BOQItemLine) => Number(i.quantity) * effectiveUnitRate(i);
+  const amountOf = (i: BOQItemLine) => i.amount != null ? Number(i.amount) : Number(i.quantity) * effectiveUnitRate(i);
 
   // Edit or delete one line
   const { can } = usePermissions();
@@ -209,7 +202,7 @@ export default function BoqTab() {
   };
 
   const deleteLine = async (docId: string, i: BOQItemLine) => {
-    if (!window.confirm(`Delete "${i.item_name}" from this BOQ? This cannot be undone.`)) return;
+    if (!window.confirm(`Delete "${shortBoqName(i.item_name)}" from this BOQ? This cannot be undone.`)) return;
     setLineBusy(true);
     setLineError(null);
     try {
@@ -249,7 +242,6 @@ export default function BoqTab() {
       setInlineError(null);
     } else {
       setExpandedId(docId);
-      setDocFile(null);
       setImportNotice(null);
       setShowInlineRow(false);
       setInlineError(null);
@@ -392,41 +384,25 @@ export default function BoqTab() {
     }
   };
 
-  const importIntoDoc = async (docId: string) => {
-    if (!docFile) return;
-    setDocImporting(true);
-    setImportNotice(null);
-    const formData = new FormData();
-    formData.append("project_id", projectId);
-    formData.append("boq_document_id", docId);
-    formData.append("file", docFile);
+  const afterImport = async (docId: string, message: string) => {
+    setImportInto(null);
+    setSearch("");
+    setExpandedId(docId);
+    setImportNotice(message);
+    await Promise.all([loadDocItems(docId), loadDocs()]);
+  };
+
+  const download = async (path: string) => {
     try {
-      const res = await fetch(getApi("/budgeting/boq/import"), { method: "POST", body: formData, headers: authHeaders() });
-      if (res.ok) {
-        // R2-450: the importer skips malformed rows instead of failing; show
-        // how many landed and why others were skipped.
-        const d: BOQImportResult = await res.json();
-        const imported = Number(d.imported_count) || 0;
-        const skipped = Number(d.skipped_count) || 0;
-        const warnings = Array.isArray(d.warnings) ? d.warnings : [];
-        setImportNotice(
-          skipped > 0
-            ? { tone: "warn", text: `Imported ${imported} item(s), skipped ${skipped}. ${warnings.join("; ")}`.trim() }
-            : { tone: "ok", text: `Imported ${imported} item(s).` }
-        );
-      } else {
-        const err = await res.json().catch(() => ({}));
-        setImportNotice({ tone: "warn", text: detailToMessage(err.detail, "BOQ import failed. Please check the file format.") });
-      }
-      setDocFile(null);
-      await loadDocItems(docId);
-      await loadDocs();
-    } catch (e: any) {
-      setImportNotice({ tone: "warn", text: e?.message || "Network error during BOQ import" });
-    } finally {
-      setDocImporting(false);
+      await downloadWithAuth(path);
+    } catch (e) {
+      alert(`Download failed (${e instanceof Error ? e.message : "unknown error"}).`);
     }
   };
+
+  // Most BOQs quote one rate. The supply and install columns only earn their
+  // space when a line uses them.
+  const hasSplit = docItems.some((i) => Number(i.supply_rate) || Number(i.installation_rate));
 
   const filteredClients = useMemo(() => {
     if (!clientSearch.trim()) return clients;
@@ -448,6 +424,15 @@ export default function BoqTab() {
           </span>
         }
       >
+        {canEditBoq && (
+          <button
+            onClick={() => setImportInto(expandedId || (docs.length === 1 ? docs[0].id : ""))}
+            disabled={loading}
+            className="px-3.5 py-1.5 bg-elevated border border-border-custom text-foreground text-xs font-bold rounded-lg hover:opacity-90 transition-all cursor-pointer disabled:opacity-40"
+          >
+            Import Excel
+          </button>
+        )}
         <button
           onClick={() => {
             setShowAdd(true);
@@ -479,8 +464,8 @@ export default function BoqTab() {
           ) : filteredDocs.length === 0 ? (
             <EmptyState
               title="No BOQ documents yet"
-              description="Click '+ BOQ' to create one per client."
-              action={{ label: "+ BOQ", onClick: () => { setShowAdd(true); loadClients(); } }}
+              description="Bring in the client's BOQ from Excel, or press + BOQ to make one and type the lines."
+              action={canEditBoq ? { label: "Import Excel", onClick: () => setImportInto("") } : undefined}
             />
           ) : (
           <table className="w-full text-xs text-left border-collapse">
@@ -578,50 +563,29 @@ export default function BoqTab() {
                             <span>· {d.item_count} line item(s)</span>
                           </div>
 
-                          {/* Import into this BOQ */}
-                          <div
-                            className="flex items-center gap-2 mb-3"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <label className="px-3 py-1.5 bg-elevated border border-border-custom text-muted text-xs rounded-lg cursor-pointer hover:bg-elevated">
-                              {docFile ? docFile.name : "Import Excel items into this BOQ"}
-                              <input
-                                type="file"
-                                accept=".xlsx,.xlsm"
-                                className="hidden"
-                                onChange={(e) => {
-                                  if (e.target.files?.[0]) setDocFile(e.target.files[0]);
-                                }}
-                              />
-                            </label>
-                            {docFile && (
-                              <button
-                                onClick={() => importIntoDoc(d.id)}
-                                disabled={docImporting}
-                                className="px-3 py-1.5 bg-primary text-white text-xs font-bold rounded-lg disabled:opacity-40"
-                              >
-                                {docImporting ? "Importing..." : "Import & Add"}
-                              </button>
-                            )}
-                            {importNotice && (
-                              <span
-                                className={`text-[10px] ${
-                                  importNotice.tone === "warn" ? "text-warning" : "text-success"
-                                }`}
-                              >
-                                {importNotice.text}
-                              </span>
-                            )}
-                          </div>
+                          {importNotice && (
+                            <div className="mb-3 rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">{importNotice}</div>
+                          )}
 
                           {/* Inline manual entry — D5 (R2-030): typed row POSTs to /boq-documents/{doc_id}/items reusing import validation */}
-                          <div className="flex items-center gap-2 mb-3" onClick={(e) => e.stopPropagation()}>
+                          <div className="flex flex-wrap items-center gap-2 mb-3" onClick={(e) => e.stopPropagation()}>
+                            {canEditBoq && (
+                              <button type="button" onClick={() => setImportInto(d.id)} className="px-3 py-1.5 bg-primary text-white text-xs font-bold rounded-lg hover:opacity-90">
+                                Import Excel
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => { setShowInlineRow((v) => !v); setInlineError(null); }}
                               className="px-3 py-1.5 bg-primary/10 border border-primary/20 text-primary text-xs font-bold rounded-lg hover:bg-primary/20"
                             >
                               {showInlineRow ? "Cancel" : "+ Add Item"}
+                            </button>
+                            <button type="button" onClick={() => download(`/budgeting/boq-documents/${d.id}/pdf`)} className="px-3 py-1.5 bg-elevated border border-border-custom text-muted text-xs rounded-lg hover:text-foreground">
+                              Download PDF
+                            </button>
+                            <button type="button" onClick={() => download(`/budgeting/boq-documents/${d.id}/excel`)} className="px-3 py-1.5 bg-elevated border border-border-custom text-muted text-xs rounded-lg hover:text-foreground">
+                              Export Excel
                             </button>
                             {inlineError && <span className="text-[10px] text-danger">{inlineError}</span>}
                           </div>
@@ -644,53 +608,39 @@ export default function BoqTab() {
                                 <button type="button" onClick={() => { setShowInlineRow(false); setInlineError(null); resetInlineDraft(); }} className="px-3 py-1.5 bg-elevated border border-border-custom text-muted text-xs rounded-lg">
                                   Cancel
                                 </button>
-                                <span className="text-[10px] text-muted">Many lines? Use Import Excel items instead.</span>
+                                <span className="text-[10px] text-muted">Many lines? Use Import Excel instead.</span>
                               </div>
                             </div>
                           )}
-
-                          <div className="mb-3" onClick={(e) => e.stopPropagation()}>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  await downloadWithAuth(`/budgeting/boq-documents/${d.id}/pdf`);
-                                } catch (e) {
-                                  alert(`Download failed (${e instanceof Error ? e.message : "unknown error"}).`);
-                                }
-                              }}
-                              className="inline-block px-3 py-1.5 bg-elevated border border-border-custom text-muted text-xs rounded-lg hover:bg-elevated"
-                            >
-                              Download PDF
-                            </button>
-                          </div>
 
                           {/* Line items */}
                           {docItemsLoading ? (
                             <div className="text-[10px] text-muted">Loading items…</div>
                           ) : docItems.length === 0 ? (
                             <div className="text-[10px] text-muted">
-                              No line items yet: import an Excel with item_name, unit, qty, rate.
+                              No items yet. Press Import Excel to bring in the whole sheet, or + Add Item to type them.
                             </div>
                           ) : (
                             <table className="w-full text-[11px] text-left border-collapse">
                               <thead>
                                 <tr className="text-muted uppercase tracking-wider text-[9px] border-b border-border-custom">
-                                  <th className="py-2 pl-1 pr-2">Item</th>
+                                  <th className="py-2 pl-1 pr-2 w-8">No.</th>
+                                  <th className="py-2 px-2">Item</th>
                                   <th className="py-2 px-2 text-center">Unit</th>
                                   <th className="py-2 px-2 text-right">Qty</th>
                                   <th className="py-2 px-2 text-right">Rate</th>
-                                  <th className="py-2 px-2 text-right">Supply</th>
-                                  <th className="py-2 px-2 text-right">Install</th>
+                                  {hasSplit && <th className="py-2 px-2 text-right">Supply</th>}
+                                  {hasSplit && <th className="py-2 px-2 text-right">Install</th>}
                                   <th className="py-2 px-2 text-right">Amount</th>
                                   {canEditBoq && <th className="py-2 px-2 w-16" />}
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-white/[0.03]">
-                                {docItems.map((i) => lineEditId === i.id ? (
+                                {docItems.map((i, n) => lineEditId === i.id ? (
                                   <tr key={i.id} className="bg-elevated/50">
-                                    <td className="py-1.5 pl-1 pr-2">
-                                      <input value={lineDraft.item_name} onChange={(e) => setLineDraft({ ...lineDraft, item_name: e.target.value })}
+                                    <td className="py-1.5 pl-1 pr-2 text-muted align-top">{n + 1}</td>
+                                    <td className="py-1.5 px-2">
+                                      <textarea rows={lineDraft.item_name.length > 120 ? 6 : 2} value={lineDraft.item_name} onChange={(e) => setLineDraft({ ...lineDraft, item_name: e.target.value })}
                                         className="w-full bg-input border border-border-custom rounded px-2 py-1 text-foreground" />
                                     </td>
                                     <td className="py-1.5 px-2">
@@ -705,7 +655,7 @@ export default function BoqTab() {
                                       <input inputMode="decimal" value={lineDraft.rate} onChange={(e) => setLineDraft({ ...lineDraft, rate: e.target.value })}
                                         className="w-24 bg-input border border-border-custom rounded px-2 py-1 text-right text-foreground" />
                                     </td>
-                                    <td colSpan={3} className="py-1.5 px-2 text-right">
+                                    <td colSpan={hasSplit ? 3 : 1} className="py-1.5 px-2 text-right whitespace-nowrap">
                                       <button type="button" disabled={lineBusy} onClick={() => saveLine(d.id, i.id)}
                                         className="px-2.5 py-1 bg-primary text-white rounded text-[10px] font-bold disabled:opacity-50">{lineBusy ? "Saving..." : "Save"}</button>
                                       <button type="button" onClick={() => { setLineEditId(null); setLineError(null); }}
@@ -714,9 +664,10 @@ export default function BoqTab() {
                                     <td />
                                   </tr>
                                 ) : (
-                                  <tr key={i.id}>
-                                    <td className="py-1.5 pl-1 pr-2 text-foreground">
-                                      {i.item_name}
+                                  <tr key={i.id} className="align-top">
+                                    <td className="py-1.5 pl-1 pr-2 text-muted">{n + 1}</td>
+                                    <td className="py-1.5 px-2 text-foreground">
+                                      <BoqText text={i.item_name} />
                                       {i.section_name && (
                                         <span className="text-muted ml-1">· {i.section_name}</span>
                                       )}
@@ -728,12 +679,12 @@ export default function BoqTab() {
                                     <td className="py-1.5 px-2 text-right font-sans text-muted">
                                       {fmtINR(i.rate, currencyDecimalPlaces)}
                                     </td>
-                                    <td className="py-1.5 px-2 text-right font-sans text-muted">
+                                    {hasSplit && <td className="py-1.5 px-2 text-right font-sans text-muted">
                                       {fmtINR(i.supply_rate, currencyDecimalPlaces)}
-                                    </td>
-                                    <td className="py-1.5 px-2 text-right font-sans text-muted">
+                                    </td>}
+                                    {hasSplit && <td className="py-1.5 px-2 text-right font-sans text-muted">
                                       {fmtINR(i.installation_rate, currencyDecimalPlaces)}
-                                    </td>
+                                    </td>}
                                     <td className="py-1.5 px-2 text-right font-sans font-semibold text-muted">
                                       {fmtINR(amountOf(i), currencyDecimalPlaces)}
                                     </td>
@@ -752,9 +703,9 @@ export default function BoqTab() {
                               </tbody>
                               <tfoot>
                                 <tr className="border-t border-border-custom">
-                                  <td colSpan={6} className="py-2 pl-1 font-bold text-foreground">
+                                  <td colSpan={hasSplit ? 7 : 5} className="py-2 pl-1 font-bold text-foreground">
                                     {lineError && <span className="mr-3 font-normal text-danger">{lineError}</span>}
-                                    Subtotal
+                                    Total
                                   </td>
                                   <td className="py-2 px-2 text-right font-bold text-foreground font-sans">
                                     {fmtINR(docItems.reduce((s, i) => s + amountOf(i), 0), currencyDecimalPlaces)}
@@ -774,6 +725,10 @@ export default function BoqTab() {
           )}
         </PageShell>
       </div>
+
+      {importInto !== null && (
+        <BoqImportDialog projectId={projectId} docs={docs} initialDocId={importInto} onClose={() => setImportInto(null)} onImported={afterImport} />
+      )}
 
       {/* Add BOQ modal */}
       {showAdd && (
