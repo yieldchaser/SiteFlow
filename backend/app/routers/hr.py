@@ -260,6 +260,9 @@ class EmployeeResponse(BaseModel):
     bank_ifsc: Optional[str] = None
     bank_name: Optional[str] = None
     pt_applicable: Optional[bool] = True
+    # Professional tax payroll would take this month on a full month's pay.
+    # Only filled in on the staff lists.
+    pt_monthly: Optional[float] = None
     weekly_off_days: Optional[List[str]] = None
     gender: Optional[str] = None
     status: str
@@ -273,7 +276,7 @@ class EmployeeResponse(BaseModel):
 _PAY_FIELDS = (
     "uan", "basic_salary", "hra", "other_allowances", "pf_employee_pct", "pf_employer_pct",
     "esi_employee_pct", "esi_employer_pct", "tds_monthly", "is_esi_applicable",
-    "salary_paid_by", "bank_account", "bank_ifsc", "bank_name", "pt_applicable",
+    "salary_paid_by", "bank_account", "bank_ifsc", "bank_name", "pt_applicable", "pt_monthly",
 )
 
 
@@ -299,6 +302,15 @@ def _staff_list(db: Session, user: User, company_id: uuid.UUID, employees: list)
         for row in rows:
             for field in _PAY_FIELDS:
                 row[field] = None
+    else:
+        pt_state = db.query(Company.pt_state).filter(Company.id == company_id).scalar()
+        month = datetime.now(_IST).month
+        for row in rows:
+            gross = sum(float(row[f] or 0) for f in ("basic_salary", "hra", "other_allowances"))
+            row["pt_monthly"] = (
+                professional_tax(pt_state, gross, month, row["gender"])
+                if row["pt_applicable"] is not False else 0.0
+            )
     return rows
 
 

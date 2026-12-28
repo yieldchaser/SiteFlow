@@ -1143,6 +1143,11 @@ export default function CompanySettingsPage() {
 
   // ─── Payroll sub-tabs: Leave Policy | Holiday Calendar | Salary Template | Statutory ──
   const [payrollTab, setPayrollTab] = useState<"leave" | "holiday" | "salary" | "statutory">("leave");
+  // The Staff page links straight to the statutory settings with &section=statutory.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (new URLSearchParams(window.location.search).get("section") === "statutory") setPayrollTab("statutory");
+  }, []);
   const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
   // Leave Policy
@@ -1743,7 +1748,7 @@ export default function CompanySettingsPage() {
           {activeSection === "payroll" && (
             <div className="space-y-6">
               <div className="flex border-b border-border-custom gap-1 bg-elevated p-1 rounded-lg w-max">
-                {([["leave", "Leave Policy"], ["holiday", "Holiday Calendar"], ["salary", "Salary Template"], ["statutory", "Statutory (PF/ESI/TDS)"]] as const).map(([id, label]) => (
+                {([["leave", "Leave Policy"], ["holiday", "Holiday Calendar"], ["salary", "Salary Template"], ["statutory", "Statutory (PF/ESI/TDS/PT)"]] as const).map(([id, label]) => (
                   <button key={id} onClick={() => setPayrollTab(id)}
                     className={`px-5 py-2.5 rounded-md text-xs font-bold transition-all duration-200 ${
                       payrollTab === id ? "bg-primary text-white" : "text-muted hover:text-foreground hover:bg-elevated"

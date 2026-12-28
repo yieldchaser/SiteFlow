@@ -1,3 +1,4 @@
+import re
 from uuid import UUID
 from datetime import datetime, timezone
 from typing import Dict, List, Literal, Optional
@@ -7,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.config import settings
 from app.auth import get_current_user, verify_project_access, get_company_membership, require_permission
-from app.models import Drawing, DrawingRevision, DrawingRevisionApproval, DrawingPin, Project, User
+from app.models import Drawing, DrawingRevision, DrawingRevisionApproval, DrawingPin, Project, ProjectFile, User
 from pydantic import BaseModel, Field, field_validator
 
 router = APIRouter(
@@ -26,6 +27,41 @@ def _is_allowed_file_url(url: str) -> bool:
         return False
     storage_origin = urlparse((getattr(settings, "SUPABASE_URL", "") or "").strip())
     return bool(storage_origin.netloc) and parsed.netloc == storage_origin.netloc
+
+def _clean_version_code(v: str) -> str:
+    code = v.strip().upper()
+    if not code:
+        raise ValueError("Version code cannot be blank")
+    if len(code) > 20:
+        raise ValueError("Version code can be at most 20 characters")
+    return code
+
+_FILE_URL_ID = re.compile(r"/files/file/([0-9a-fA-F-]{36})")
+
+def _file_info(db: Session, project_id: UUID, revisions) -> Dict[UUID, dict]:
+    """Name and type of each revision's stored sheet, keyed by revision id.
+
+    The screen needs the type to know whether a browser can show the sheet (a
+    DWG cannot be drawn) and the name so a download keeps it. Only files of the
+    same project are described.
+    """
+    file_by_rev: Dict[UUID, UUID] = {}
+    for r in revisions:
+        m = _FILE_URL_ID.search(r.file_url or "")
+        if m:
+            try:
+                file_by_rev[r.id] = UUID(m.group(1))
+            except ValueError:
+                continue
+    if not file_by_rev:
+        return {}
+    rows = (
+        db.query(ProjectFile.id, ProjectFile.original_filename, ProjectFile.content_type)
+        .filter(ProjectFile.project_id == project_id, ProjectFile.id.in_(set(file_by_rev.values())))
+        .all()
+    )
+    by_id = {row[0]: {"file_name": row[1], "file_type": row[2]} for row in rows}
+    return {rid: by_id[fid] for rid, fid in file_by_rev.items() if fid in by_id}
 
 class DrawingPinResponse(BaseModel):
     id: UUID
@@ -47,6 +83,8 @@ class DrawingRevisionResponse(BaseModel):
     drawing_id: UUID
     version_code: str
     file_url: str
+    file_name: Optional[str] = None
+    file_type: Optional[str] = None
     approval_status: str
     # R2-365: NULL on an approved revision marks it as the drawing's current
     # sheet; a stamped value means a later approved revision replaced it.
@@ -75,8 +113,16 @@ class DrawingCreateRequest(BaseModel):
     project_id: UUID
     name: str = Field(..., example="Architectural Ground Floor Plan")
     category: str = Field(..., pattern="^(2D Layout|3D Layout|Production File)$", example="2D Layout") # e.g. "2D Layout", "3D Layout", "Production File"
-    created_by: Optional[UUID] = None
     file_url: str = Field(..., min_length=1, example="/images/drawings/ground_floor.pdf")
+    # The first sheet's own code and notes. Creating a drawing already stores
+    # this file as its first revision, so callers must not post it again.
+    version_code: str = "V1"
+    comments: Optional[str] = None
+
+    @field_validator("version_code")
+    @classmethod
+    def first_version_code_clean(cls, v: str) -> str:
+        return _clean_version_code(v)
 
     @field_validator("file_url")
     @classmethod
@@ -97,6 +143,11 @@ class RevisionCreateRequest(BaseModel):
     version_code: str = Field(..., example="V2")
     file_url: str = Field(..., min_length=1, example="/images/drawings/ground_floor_v2.pdf")
     comments: Optional[str] = Field(None, example="Fixed staircase dimensions")
+
+    @field_validator("version_code")
+    @classmethod
+    def revision_version_code_clean(cls, v: str) -> str:
+        return _clean_version_code(v)
 
     @field_validator("file_url")
     @classmethod
@@ -150,6 +201,8 @@ def get_drawings(project_id: UUID, db: Session = Depends(get_db), _: None = Depe
         if rev_ids else []
     )
 
+    files_by_rev = _file_info(db, project_id, all_revisions)
+
     pins_by_rev: Dict[UUID, List[DrawingPin]] = {rid: [] for rid in rev_ids}
     for p in all_pins:
         if p.revision_id in pins_by_rev:
@@ -187,6 +240,7 @@ def get_drawings(project_id: UUID, db: Session = Depends(get_db), _: None = Depe
                     drawing_id=r.drawing_id,
                     version_code=r.version_code,
                     file_url=r.file_url,
+                    **files_by_rev.get(r.id, {}),
                     approval_status=r.approval_status,
                     superseded_at=r.superseded_at,
                     approved_by=r.approved_by,
@@ -213,7 +267,7 @@ def create_drawing(req: DrawingCreateRequest, db: Session = Depends(get_db), cur
     project = db.query(Project).filter(Project.id == req.project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    get_company_membership(db, current_user, project.company_id)
+    membership = get_company_membership(db, current_user, project.company_id)
     require_permission(db, current_user, project.company_id, "drawings:edit")
 
     # 1. Create drawing row
@@ -221,16 +275,17 @@ def create_drawing(req: DrawingCreateRequest, db: Session = Depends(get_db), cur
         project_id=req.project_id,
         name=req.name,
         category=req.category,
-        created_by=req.created_by
+        created_by=membership.id
     )
     db.add(drawing)
     db.flush() # get drawing.id
 
-    # 2. Create starting V1 revision
+    # 2. Create its first revision from the same file
     revision = DrawingRevision(
         drawing_id=drawing.id,
-        version_code="V1",
+        version_code=req.version_code,
         file_url=req.file_url,
+        comments=req.comments or None,
         approval_status="pending"
     )
     db.add(revision)
@@ -251,6 +306,7 @@ def create_drawing(req: DrawingCreateRequest, db: Session = Depends(get_db), cur
                 drawing_id=revision.drawing_id,
                 version_code=revision.version_code,
                 file_url=revision.file_url,
+                **_file_info(db, drawing.project_id, [revision]).get(revision.id, {}),
                 approval_status=revision.approval_status,
                 superseded_at=revision.superseded_at,
                 approved_by=revision.approved_by,
@@ -289,6 +345,7 @@ def update_drawing(drawing_id: UUID, req: DrawingUpdateRequest, db: Session = De
         if p.revision_id in pins_by_rev:
             pins_by_rev[p.revision_id].append(p)
 
+    files_by_rev = _file_info(db, drawing.project_id, revisions)
     rev_responses = []
     for r in revisions:
         pins = pins_by_rev.get(r.id, [])
@@ -313,6 +370,7 @@ def update_drawing(drawing_id: UUID, req: DrawingUpdateRequest, db: Session = De
                 drawing_id=r.drawing_id,
                 version_code=r.version_code,
                 file_url=r.file_url,
+                **files_by_rev.get(r.id, {}),
                 approval_status=r.approval_status,
                 superseded_at=r.superseded_at,
                 approved_by=r.approved_by,
@@ -395,6 +453,7 @@ def add_drawing_revision(drawing_id: UUID, req: RevisionCreateRequest, db: Sessi
         drawing_id=revision.drawing_id,
         version_code=revision.version_code,
         file_url=revision.file_url,
+        **_file_info(db, drawing.project_id, [revision]).get(revision.id, {}),
         approval_status=revision.approval_status,
         superseded_at=revision.superseded_at,
         approved_by=revision.approved_by,
@@ -477,6 +536,7 @@ def approve_drawing_revision(revision_id: UUID, req: RevisionApproveRequest, db:
         drawing_id=revision.drawing_id,
         version_code=revision.version_code,
         file_url=revision.file_url,
+        **_file_info(db, drawing.project_id, [revision]).get(revision.id, {}),
         approval_status=revision.approval_status,
         superseded_at=revision.superseded_at,
         approved_by=revision.approved_by,

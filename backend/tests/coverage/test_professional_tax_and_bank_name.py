@@ -182,3 +182,33 @@ def test_women_slab_and_pt_in_statutory_return(client, db, make_tenant, auth_hea
     assert r.status_code == 200, r.text
     assert r.json()["professional_tax"] == 200
     assert r.json()["due_date"] is None or r.json()["due_date"].startswith("2026-11-30")
+
+
+def test_staff_list_shows_monthly_pt(client, db, make_tenant, auth_headers, monkeypatch):
+    """The staff list shows the same PT payroll will deduct, and none until a state is set."""
+    import app.routers.hr as hr
+
+    class _Dec(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 28, 12, tzinfo=tz)
+
+    comp, user, _ = make_tenant(company_name=f"PTList {_SFX}", user_name="PTL", email=f"ptl-{_SFX}@example.com")
+    hdr = auth_headers(user, comp)
+    base = {"company_id": str(comp.id), "basic_salary": 20000}
+    for body in ({"name": "Man", "mobile": "9800000011"},
+                 {"name": "Woman", "mobile": "9800000012", "gender": "female"},
+                 {"name": "Exempt", "mobile": "9800000013", "pt_applicable": False}):
+        assert client.post("/apis/v3/hr/employees", headers=hdr, json={**base, **body}).status_code == 201
+
+    monkeypatch.setattr(hr, "datetime", _Dec)
+
+    def listed():
+        rows = client.get(f"/apis/v3/hr/company/employees/{comp.id}", headers=hdr).json()
+        return {r["name"]: r["pt_monthly"] for r in rows}
+
+    assert listed() == {"Man": 0, "Woman": 0, "Exempt": 0}
+    r = client.put(f"/apis/v3/settings/payroll/{comp.id}", headers=hdr,
+                   json={"pt_state": "Maharashtra", "confirm_changes": True})
+    assert r.status_code == 200, r.text
+    assert listed() == {"Man": 200, "Woman": 0, "Exempt": 0}
