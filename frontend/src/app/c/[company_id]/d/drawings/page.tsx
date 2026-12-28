@@ -1,21 +1,24 @@
 "use client";
 import Badge, { type BadgeTone } from "@/components/ui/Badge";
 
-import React, { useState, useRef, useCallback, useEffect } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import { useProject } from "@/context/ProjectContext";
 import { useParams } from "next/navigation";
 import { getApiHost, readErrorDetail, detailToMessage} from "@/lib/api";
-import { authHeaders, formatDate, formatLabel, todayLocalISO } from "@/lib/siteflow";
+import { authHeaders, formatDate } from "@/lib/siteflow";
 import Icon, { type IconName } from "@/components/marketing/Icon";
 
 import PageShell from "@/components/layout/PageShell";
 import PageHeader from "@/components/PageHeader";
 import { EmptyState } from "@/components/ui/EmptyState";
-import AuthImage from "@/components/ui/AuthImage";
+import AuthImage, { apiFileUrl } from "@/components/ui/AuthImage";
 
 type PinCategory = "RFI" | "Clash" | "Observation" | "Approval";
-type RevStatus = "current" | "superseded" | "locked";
+// pending: waiting for a decision. current: the approved sheet site works from.
+// superseded: approved earlier, replaced by a later approval. rejected: refused.
+type RevStatus = "pending" | "current" | "superseded" | "rejected";
+type SheetKind = "image" | "pdf" | "other";
 
 interface RFIPin {
   id: string;
@@ -34,6 +37,8 @@ interface Revision {
   id: string;
   version: string;
   fileUrl: string;
+  fileName: string;
+  fileType: string;
   status: RevStatus;
   approvalStatus: string;
   comments: string;
@@ -59,9 +64,98 @@ const PIN_META: Record<PinCategory, { bg: string; text: string; ring: string; la
 
 const REV_META: Record<RevStatus, { label: string; badge: string; dot: string; iconName?: IconName }> = {
   current:    { label: "Current",    badge: "bg-success/10 border-success/20 text-success", dot: "bg-success", iconName: "check" },
+  pending:    { label: "Pending",    badge: "bg-info/10 border-info/20 text-info", dot: "bg-info", iconName: "schedule" },
   superseded: { label: "Superseded", badge: "bg-elevated/30 border-border-custom/20 text-muted",         dot: "bg-elevated",   iconName: "schedule" },
-  locked:     { label: "Locked",     badge: "bg-warning/10 border-warning/20 text-warning",       dot: "bg-warning",  iconName: "lock" },
+  rejected:   { label: "Rejected",   badge: "bg-danger/10 border-danger/20 text-danger", dot: "bg-danger", iconName: "close" },
 };
+
+const MAX_UPLOAD_MB = 50;
+
+const revStatusOf = (r: any): RevStatus => {
+  if (r.approval_status === "approved") return r.superseded_at ? "superseded" : "current";
+  return r.approval_status === "rejected" ? "rejected" : "pending";
+};
+
+const mapRevision = (r: any): Revision => ({
+  id: r.id,
+  version: r.version_code,
+  fileUrl: r.file_url,
+  fileName: r.file_name || "",
+  fileType: r.file_type || "",
+  status: revStatusOf(r),
+  approvalStatus: r.approval_status || "pending",
+  comments: r.comments || "",
+  date: r.created_at || "",
+  // Pins come oldest first; number them in that order (they all
+  // showed "#0" after a reload) and keep the kind the API stored.
+  pins: (r.pins || []).map((p: any, i: number) => ({
+    id: p.id,
+    seq: i + 1,
+    x: p.x_coordinate,
+    y: p.y_coordinate,
+    category: (["RFI", "Clash", "Observation", "Approval"].includes(p.category) ? p.category : "Observation") as PinCategory,
+    comment: p.comment,
+    userId: p.created_by || null,
+    date: p.created_at || "",
+    resolved: p.resolved === true,
+  })),
+  approvedById: r.approved_by || null,
+});
+
+// The API sends revisions newest first.
+const mapDrawing = (d: any): Drawing => ({
+  id: d.id,
+  name: d.name,
+  category: d.category,
+  createdAt: d.created_at || "",
+  revisions: (d.revisions || []).map(mapRevision),
+});
+
+const defaultRevOf = (d: Drawing) => d.revisions.find((r) => r.status === "current") ?? d.revisions[0];
+
+// A browser can draw pictures and PDFs. CAD files and archives must be downloaded.
+const sheetKind = (rev: Revision): SheetKind => {
+  const type = rev.fileType.toLowerCase();
+  const name = (rev.fileName || rev.fileUrl).toLowerCase();
+  if (type.startsWith("image/")) return "image";
+  if (type === "application/pdf" || name.endsWith(".pdf")) return "pdf";
+  if (type) return "other";
+  return /\.(dwg|dxf|zip|rar|7z|docx?|xlsx?|txt|csv)$/.test(name) ? "other" : "image";
+};
+
+const fetchSheet = async (url: string): Promise<Blob> => {
+  const isApi = url.startsWith("/apis/") || url.startsWith(`${getApiHost()}/apis/`);
+  const res = await fetch(isApi ? apiFileUrl(url) : url, isApi ? { headers: authHeaders() } : undefined);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.blob();
+};
+
+/** A PDF sheet. It needs the login token, so it is fetched and shown from a local copy. */
+function PdfSheet({ url, title }: { url: string; title: string }) {
+  const [src, setSrc] = useState("");
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    let made = "";
+    fetchSheet(url)
+      .then((blob) => {
+        if (cancelled) return;
+        made = URL.createObjectURL(new Blob([blob], { type: "application/pdf" }));
+        setSrc(made);
+      })
+      .catch(() => !cancelled && setFailed(true));
+    return () => {
+      cancelled = true;
+      if (made) URL.revokeObjectURL(made);
+    };
+  }, [url]);
+  if (src) return <iframe src={src} title={title} className="absolute inset-0 w-full h-full bg-white" />;
+  return (
+    <div className="absolute inset-0 flex items-center justify-center text-xs text-white/70">
+      {failed ? "Could not load this sheet. Try downloading it." : "Loading sheet..."}
+    </div>
+  );
+}
 
 export default function DrawingsPage() {
   const { company_id } = useParams();
@@ -96,6 +190,11 @@ export default function DrawingsPage() {
 
   // Add revision modal
   const [showRevModal, setShowRevModal] = useState(false);
+  // "drawing" starts a separate drawing; "revision" adds a sheet to the open one.
+  const [uploadMode, setUploadMode] = useState<"drawing" | "revision">("drawing");
+  const [publishing, setPublishing] = useState(false);
+  const [busyRevId, setBusyRevId] = useState<string | null>(null);
+  const [placingPin, setPlacingPin] = useState(false);
   const [newRevCode, setNewRevCode] = useState("");
   const [newRevComment, setNewRevComment] = useState("");
   const [newRevFile, setNewRevFile] = useState<File | null>(null);
@@ -103,9 +202,15 @@ export default function DrawingsPage() {
   const [newDrawingCategory, setNewDrawingCategory] = useState("2D Layout");
 
   const canvasRef = useRef<HTMLDivElement>(null);
+  // The project on screen now, so a slow answer for an earlier one is dropped.
+  const projectRef = useRef(projectId);
+  useEffect(() => {
+    projectRef.current = projectId;
+  }, [projectId]);
 
-  const fetchDrawings = async () => {
+  const fetchDrawings = async (keepDrawingId = "") => {
     if (!projectId) return;
+    const stale = () => projectRef.current !== projectId;
     try {
       const apiHost = getApiHost();
       if (companyId) {
@@ -117,59 +222,34 @@ export default function DrawingsPage() {
       const res = await fetch(`${apiHost}/apis/v3/drawings?project_id=${projectId}`, { headers: authHeaders() });
       if (res.ok) {
         const data = await res.json();
-        const mapped: Drawing[] = data.map((d: any) => ({
-          id: d.id,
-          name: d.name,
-          category: d.category,
-          createdAt: d.created_at || "",
-          revisions: (d.revisions || []).map((r: any) => ({
-            id: r.id,
-            version: r.version_code,
-            fileUrl: r.file_url,
-            status: r.approval_status === "approved" ? "current" : (r.approval_status === "rejected" ? "locked" : "superseded"),
-            approvalStatus: r.approval_status || "pending",
-            comments: r.comments || "",
-            date: r.created_at || "",
-            // Pins come oldest first; number them in that order (they all
-            // showed "#0" after a reload) and keep the kind the API stored.
-            pins: (r.pins || []).map((p: any, i: number) => ({
-              id: p.id,
-              seq: i + 1,
-              x: p.x_coordinate,
-              y: p.y_coordinate,
-              category: (["RFI", "Clash", "Observation", "Approval"].includes(p.category) ? p.category : "Observation") as PinCategory,
-              comment: p.comment,
-              userId: p.created_by || null,
-              date: p.created_at || "",
-              resolved: p.resolved === true,
-            })),
-            approvedById: r.approved_by || null,
-          })).sort((a: Revision, b: Revision) => {
-            const numA = parseInt(a.version.replace(/\D/g, "")) || 0;
-            const numB = parseInt(b.version.replace(/\D/g, "")) || 0;
-            return numB - numA;
-          }),
-        }));
+        if (stale()) return;
+        const mapped: Drawing[] = data.map(mapDrawing);
         setDrawings(mapped);
-        if (mapped.length > 0 && !activeDrawingId) {
-          const first = mapped[0];
-          setActiveDrawingId(first.id);
-          const cur = first.revisions.find((r: Revision) => r.status === "current") ?? first.revisions[0];
-          setActiveRevId(cur.id);
-        }
+        // Keep what is open if it still exists, otherwise open the first drawing.
+        const open = mapped.find((d) => d.id === keepDrawingId) ?? mapped[0];
+        setActiveDrawingId(open?.id ?? "");
+        setActiveRevId((prev) => (open?.revisions.some((r) => r.id === prev) ? prev : (open && defaultRevOf(open)?.id) ?? ""));
         setIsOffline(false);
       } else {
         throw new Error(`HTTP ${res.status}`);
       }
     } catch (err) {
       console.error("Failed to fetch drawings from server", err);
-      setIsOffline(true);
+      if (!stale()) setIsOffline(true);
     } finally {
-      setLoadedFor(projectId);
+      if (!stale()) setLoadedFor(projectId);
     }
   };
 
   useEffect(() => {
+    // Nothing of the previous project may stay open: a sheet published here
+    // would have been filed under that project's drawing.
+    setDrawings([]);
+    setActiveDrawingId("");
+    setActiveRevId("");
+    setSelectedPinId(null);
+    setPlacingPin(false);
+    setShowRevModal(false);
     fetchDrawings();
   }, [projectId]);
 
@@ -178,33 +258,52 @@ export default function DrawingsPage() {
   const currentRev = activeDrawing?.revisions.find(r => r.status === "current");
   const registerActiveRev = currentRev ?? activeDrawing?.revisions[0];
   const isEditable = activeRev?.status === "current";
+  const activeKind: SheetKind = activeRev ? sheetKind(activeRev) : "image";
+  // A PDF needs its own clicks for scrolling, so pins there are placed on request.
+  const canClickPin = isEditable && (activeKind !== "pdf" || placingPin);
 
   const visiblePins = (activeRev?.pins ?? []).filter(p => filterCat === "All" || p.category === filterCat);
   const openCount = (activeRev?.pins ?? []).filter(p => !p.resolved).length;
 
-  const getNextRevCode = useCallback(() => {
+  const getNextRevCode = () => {
     if (!activeDrawing) return "V1";
-    const latest = activeDrawing.revisions[0]?.version ?? "—";
-    const num = parseInt(latest.replace(/\D/g, "")) || 0;
-    return `V${num + 1}`;
-  }, [activeDrawing]);
+    const nums = activeDrawing.revisions.map((r) => parseInt(r.version.replace(/\D/g, "")) || 0);
+    return `V${Math.max(0, ...nums) + 1}`;
+  };
+
+  const openUpload = (mode: "drawing" | "revision") => {
+    setUploadMode(mode);
+    setNewRevCode(mode === "revision" ? getNextRevCode() : "V1");
+    setNewRevComment("");
+    setNewRevFile(null);
+    setNewDrawingName("");
+    setNewDrawingCategory("2D Layout");
+    setShowRevModal(true);
+  };
+
+  const showToast = (message: string, isError = false) => {
+    setToastIsError(isError);
+    setToastMessage(message);
+    setTimeout(() => setToastMessage(""), isError ? 6000 : 3500);
+  };
 
   const handleSelectDrawing = (id: string) => {
     const d = drawings.find(x => x.id === id);
     if (!d) return;
     setActiveDrawingId(id);
-    const cur = d.revisions.find(r => r.status === "current") ?? d.revisions[0];
-    setActiveRevId(cur.id);
+    setActiveRevId(defaultRevOf(d)?.id ?? "");
     setSelectedPinId(null);
+    setPlacingPin(false);
     setImgLoaded(false);
   };
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!canvasRef.current || !isEditable) return;
+    if (!canvasRef.current || !canClickPin) return;
     const rect = canvasRef.current.getBoundingClientRect();
     const x = ((e.clientX - rect.left) / rect.width) * 100;
     const y = ((e.clientY - rect.top) / rect.height) * 100;
     setTempXY({ x, y });
+    setPlacingPin(false);
     setNewPinComment("");
     setNewPinCat("RFI");
     setShowPinModal(true);
@@ -310,10 +409,22 @@ export default function DrawingsPage() {
   };
 
   const handlePublishRevision = async () => {
-    if (!newRevCode.trim() || !newRevFile || !projectId) return;
-    let targetDrawingId = activeDrawingId;
-    let newDrawing: Drawing | null = null;
+    const isNew = uploadMode === "drawing";
+    const targetId = activeDrawing?.id;
+    if (publishing || !newRevCode.trim() || !newRevFile || !projectId) return;
+    if (isNew ? !newDrawingName.trim() : !targetId) return;
+    if (newRevFile.size > MAX_UPLOAD_MB * 1024 * 1024) {
+      alert(`This file is ${(newRevFile.size / 1024 / 1024).toFixed(1)} MB. The limit is ${MAX_UPLOAD_MB} MB.`);
+      return;
+    }
+    const code = newRevCode.trim().toUpperCase();
+    // Say so before uploading a large file only to have it refused.
+    if (!isNew && activeDrawing?.revisions.some((r) => r.version.toUpperCase() === code)) {
+      alert(`${code} already exists for this drawing. Use a different version code.`);
+      return;
+    }
 
+    setPublishing(true);
     try {
       const apiHost = getApiHost();
       // R2-464: upload the actual sheet first, so the revision the server
@@ -328,117 +439,120 @@ export default function DrawingsPage() {
       });
       if (!upRes.ok) {
         const err = await upRes.json().catch(() => ({}));
-        alert(`Failed to upload drawing file: ${err.detail || `HTTP ${upRes.status}`}`);
+        alert(`Failed to upload drawing file: ${detailToMessage(err.detail, `HTTP ${upRes.status}`)}`);
         return;
       }
       const up = await upRes.json();
-      const fileUrl = `/apis/v3/files/file/${up.id}`;
+      const sheet = {
+        version_code: code,
+        file_url: `/apis/v3/files/file/${up.id}`,
+        comments: newRevComment.trim() || null,
+      };
 
-      if (!targetDrawingId) {
-        const dRes = await fetch(`${apiHost}/apis/v3/drawings`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...(authHeaders() || {}) },
-          body: JSON.stringify({
-            project_id: projectId,
-            name: newDrawingName.trim(),
-            category: newDrawingCategory,
-            file_url: fileUrl,
-          }),
-        });
-        if (!dRes.ok) {
-          const err = await dRes.json().catch(() => ({}));
-          alert(`Failed to create drawing: ${detailToMessage(err.detail, "Failed to publish revision")}`);
-          return;
-        }
-        const savedD = await dRes.json();
-        targetDrawingId = savedD.id;
-        newDrawing = {
-          id: targetDrawingId,
-          name: newDrawingName.trim(),
-          category: newDrawingCategory,
-          createdAt: todayLocalISO(),
-          revisions: [],
-        };
-      }
-      const res = await fetch(`${apiHost}/apis/v3/drawings/${targetDrawingId}/revisions`, {
+      // Creating a drawing stores this file as its first revision. Posting the
+      // same file again as a revision is refused, which failed every first upload.
+      const res = await fetch(isNew ? `${apiHost}/apis/v3/drawings` : `${apiHost}/apis/v3/drawings/${targetId}/revisions`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(authHeaders() || {}) },
-        body: JSON.stringify({
-          version_code: newRevCode.toUpperCase(),
-          file_url: fileUrl,
-          comments: newRevComment || "",
-        }),
+        body: JSON.stringify(isNew
+          ? { project_id: projectId, name: newDrawingName.trim(), category: newDrawingCategory, ...sheet }
+          : sheet),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        alert(`Failed to publish revision: ${detailToMessage(err.detail, "Failed to publish revision")}`);
+        alert(`Failed to publish ${isNew ? "drawing" : "revision"}: ${detailToMessage(err.detail, `HTTP ${res.status}`)}`);
         return;
       }
 
       // R2-464 + R2-465: mirror what the server stored, never a local guess.
       const saved = await res.json();
-      const newRev: Revision = {
-        id: saved.id,
-        version: saved.version_code,
-        fileUrl: saved.file_url,
-        status: saved.approval_status === "approved" ? "current" : (saved.approval_status === "rejected" ? "locked" : "superseded"),
-        approvalStatus: saved.approval_status || "pending",
-        comments: saved.comments || "",
-        date: saved.created_at || todayLocalISO(),
-        pins: [],
-      };
-
-      setDrawings(prev => {
-        if (newDrawing) {
-          return [{ ...newDrawing, revisions: [newRev] }, ...prev];
-        }
+      if (projectRef.current !== projectId) return;
+      if (isNew) {
+        const drawing = mapDrawing(saved);
+        setDrawings(prev => [...prev, drawing]);
+        setActiveDrawingId(drawing.id);
+        setActiveRevId(defaultRevOf(drawing)?.id ?? "");
+      } else {
         // A pending upload does not dethrone the approved sheet; superseding
         // happens server-side when the new revision is approved (R2-365).
-        return prev.map(d => d.id !== targetDrawingId ? d : { ...d, revisions: [newRev, ...d.revisions] });
-      });
-      setActiveDrawingId(targetDrawingId);
-      setActiveRevId(newRev.id);
+        const rev = mapRevision(saved);
+        setDrawings(prev => prev.map(d => d.id !== targetId ? d : { ...d, revisions: [rev, ...d.revisions] }));
+        setActiveRevId(rev.id);
+      }
+      setSelectedPinId(null);
+      setPlacingPin(false);
       setImgLoaded(false);
       setShowRevModal(false);
-      setNewRevCode(""); setNewRevComment(""); setNewRevFile(null);
+      showToast(isNew ? "Drawing uploaded. It is pending approval." : `${code} uploaded. It is pending approval.`);
     } catch (e) {
-      console.error("Failed to publish revision", e);
-      alert("Failed to publish revision. Your change was not saved.");
-      return;
+      console.error("Failed to publish drawing", e);
+      alert("Could not reach the server. Check the drawings list before trying again.");
+    } finally {
+      setPublishing(false);
     }
   };
 
-  const handleToggleLock = async (revId: string) => {
-    const newStatus = activeRev?.status === "locked" ? "superseded" : "locked";
+  const handleDecision = async (rev: Revision, decision: "approved" | "rejected") => {
+    // An approval is final, so ask first.
+    if (decision === "approved" && !window.confirm(`Approve ${rev.version}? It becomes the current sheet. An approval cannot be undone; a later revision can replace it.`)) return;
+    if (decision === "rejected" && !window.confirm(`Reject ${rev.version}?`)) return;
+    setBusyRevId(rev.id);
     try {
-      const apiHost = getApiHost();
-      const res = await fetch(`${apiHost}/apis/v3/drawings/revisions/${revId}/approve`, {
+      const res = await fetch(`${getApiHost()}/apis/v3/drawings/revisions/${rev.id}/approve`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(authHeaders() || {}) },
-        body: JSON.stringify({
-          approval_status: newStatus === "locked" ? "approved" : "rejected",
-        }),
+        body: JSON.stringify({ approval_status: decision }),
       });
       if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        const msg = typeof errData.detail === "string" ? errData.detail : `HTTP ${res.status}`;
-        alert(`Approval failed: ${msg}`);
+        showToast((await readErrorDetail(res)) || "Could not save the decision.", true);
         return;
       }
+      showToast(decision === "approved" ? `${rev.version} is now the current sheet.` : `${rev.version} rejected.`);
+      // Approving one sheet supersedes another, so read both back.
+      await fetchDrawings(activeDrawingId);
     } catch (err) {
-      console.error("Lock toggle error:", err);
-      alert("Failed to update revision approval status.");
-      return;
+      console.error("Drawing decision error:", err);
+      showToast("Could not reach the server. The decision was not saved.", true);
+    } finally {
+      setBusyRevId(null);
     }
-    setDrawings(prev => prev.map(d => d.id !== activeDrawingId ? d : {
-      ...d,
-      revisions: d.revisions.map(r => {
-        if (r.id !== revId) return r;
-        if (r.status === "locked") return { ...r, status: "superseded" as RevStatus };
-        if (r.status === "superseded") return { ...r, status: "locked" as RevStatus };
-        return { ...r, status: "locked" as RevStatus };
-      })
-    }));
+  };
+
+  const handleDownload = async (rev: Revision) => {
+    try {
+      const url = URL.createObjectURL(await fetchSheet(rev.fileUrl));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = rev.fileName || `${activeDrawing?.name || "drawing"}-${rev.version}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (e) {
+      console.error("Drawing download error", e);
+      showToast("Could not download this sheet.", true);
+    }
+  };
+
+  const handleDeleteDrawing = async () => {
+    if (!activeDrawing) return;
+    const n = activeDrawing.revisions.length;
+    const pins = activeDrawing.revisions.reduce((sum, r) => sum + r.pins.length, 0);
+    if (!window.confirm(`Delete "${activeDrawing.name}" (created ${formatDate(activeDrawing.createdAt)}) with its ${n} ${n === 1 ? "revision" : "revisions"} and ${pins} ${pins === 1 ? "pin" : "pins"}? This cannot be undone.`)) return;
+    try {
+      const res = await fetch(`${getApiHost()}/apis/v3/drawings/${activeDrawing.id}`, { method: "DELETE", headers: authHeaders() });
+      if (!res.ok) {
+        showToast((await readErrorDetail(res)) || "Could not delete this drawing.", true);
+        return;
+      }
+      setSelectedPinId(null);
+      setImgLoaded(false);
+      showToast("Drawing deleted.");
+      await fetchDrawings();
+    } catch (e) {
+      console.error("Drawing delete error", e);
+      showToast("Could not reach the server. The drawing was not deleted.", true);
+    }
   };
 
   return (
@@ -459,11 +573,18 @@ export default function DrawingsPage() {
             Project files
           </Link>
         )}
-        {tab === "drawings" && (
-          <button onClick={() => { setNewRevCode(getNextRevCode()); setNewRevComment(""); setNewRevFile(null); setShowRevModal(true); }}
-            className="px-3.5 py-1.5 bg-primary text-white text-xs font-bold rounded-lg hover:opacity-90 transition-all cursor-pointer inline-flex items-center gap-1.5">
+        {projectId && activeDrawing && (
+          <button onClick={() => openUpload("revision")}
+            className="px-3.5 py-1.5 bg-elevated text-foreground text-xs font-bold rounded-lg border border-border-custom hover:opacity-90 transition-all cursor-pointer inline-flex items-center gap-1.5">
             <Icon name="arrow_up" className="w-3.5 h-3.5" />
             Upload New Revision
+          </button>
+        )}
+        {projectId && (
+          <button onClick={() => openUpload("drawing")}
+            className="px-3.5 py-1.5 bg-primary text-white text-xs font-bold rounded-lg hover:opacity-90 transition-all cursor-pointer inline-flex items-center gap-1.5">
+            <Icon name="add" className="w-3.5 h-3.5" />
+            New Drawing
           </button>
         )}
       </PageHeader>
@@ -503,7 +624,12 @@ export default function DrawingsPage() {
                         className="font-bold text-foreground text-sm bg-transparent border-0 p-0 pr-6 focus:outline-none cursor-pointer max-w-full"
                       >
                         {drawings.map((d) => (
-                          <option key={d.id} value={d.id} className="bg-card">{d.name}</option>
+                          <option key={d.id} value={d.id} className="bg-card">
+                            {/* Two drawings can share a name; the date tells them apart. */}
+                            {drawings.filter((o) => o.name === d.name).length > 1
+                              ? `${d.name} (${new Date(d.createdAt).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })})`
+                              : d.name}
+                          </option>
                         ))}
                       </select>
                     ) : (
@@ -515,6 +641,16 @@ export default function DrawingsPage() {
                     {openCount > 0 && (
                       <Badge tone="warning" className="font-bold whitespace-nowrap">{openCount} Open {openCount === 1 ? "Item" : "Items"}</Badge>
                     )}
+                    {activeKind === "pdf" && isEditable && (
+                      <button onClick={() => setPlacingPin((v) => !v)}
+                        className="px-2 py-0.5 text-[10px] font-bold rounded border border-border-custom text-foreground hover:bg-elevated cursor-pointer">
+                        {placingPin ? "Cancel pin" : "Add pin"}
+                      </button>
+                    )}
+                    <button onClick={handleDeleteDrawing} title="Delete drawing" aria-label="Delete drawing"
+                      className="p-1 text-muted hover:text-danger cursor-pointer">
+                      <Icon name="trash" className="w-3.5 h-3.5" />
+                    </button>
                     {/* Filter pills */}
                     <div className="flex flex-wrap gap-1">
                       {["All", "RFI", "Clash", "Observation", "Approval"].map(cat => (
@@ -529,9 +665,9 @@ export default function DrawingsPage() {
 
                 {/* Canvas */}
                 <div ref={canvasRef} onClick={handleCanvasClick}
-                  className={`flex-1 relative rounded-md border border-border-custom bg-black overflow-hidden min-h-0 ${isEditable ? "cursor-crosshair" : "cursor-default"}`}>
+                  className={`flex-1 relative rounded-md border border-border-custom bg-black overflow-hidden min-h-0 ${canClickPin ? "cursor-crosshair" : "cursor-default"}`}>
                   {/* Drawing image */}
-                  {activeRev?.fileUrl && (
+                  {activeRev?.fileUrl && activeKind === "image" && (
                     // Sheets are stored as API paths that need the login token; a
                     // plain <img> asked the website for them and showed nothing.
                     <AuthImage key={activeRev.id} src={activeRev.fileUrl} alt={activeDrawing.name}
@@ -539,29 +675,49 @@ export default function DrawingsPage() {
                       className={`absolute inset-0 w-full h-full object-contain transition-opacity duration-500 ${imgLoaded ? "opacity-100" : "opacity-0"}`} />
                   )}
 
-                  {/* Blueprint grid overlay */}
-                  <div className="absolute inset-0 pointer-events-none"
-                    style={{ backgroundImage: "linear-gradient(var(--border-custom) 1px, transparent 1px), linear-gradient(90deg, var(--border-custom) 1px, transparent 1px)", backgroundSize: "40px 40px" }} />
+                  {activeRev?.fileUrl && activeKind === "pdf" && (
+                    <PdfSheet key={activeRev.id} url={activeRev.fileUrl} title={activeDrawing.name} />
+                  )}
+                  {activeKind === "pdf" && placingPin && (
+                    <div className="absolute inset-0 z-10 bg-primary/10 cursor-crosshair" />
+                  )}
+                  {activeRev && activeKind === "other" && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-white">
+                      <Icon name="blueprint" className="w-10 h-10 opacity-60" />
+                      <div className="text-sm font-bold break-all">{activeRev.fileName || activeDrawing.name}</div>
+                      <div className="text-xs text-white/70 max-w-sm">
+                        This type of file cannot be shown in the browser. Download it to open in AutoCAD, or upload a PDF or image to view it here.
+                      </div>
+                      <button onClick={(e) => { e.stopPropagation(); handleDownload(activeRev); }}
+                        className="relative z-10 px-4 py-2 bg-primary text-white text-xs font-bold rounded-md hover:opacity-90 cursor-pointer">
+                        Download file
+                      </button>
+                    </div>
+                  )}
 
-                  {/* SUPERSEDED / LOCKED watermark */}
-                  {activeRev && activeRev.status !== "current" && (
+                  {/* Blueprint grid overlay */}
+                  {activeKind !== "pdf" && <div className="absolute inset-0 pointer-events-none"
+                    style={{ backgroundImage: "linear-gradient(var(--border-custom) 1px, transparent 1px), linear-gradient(90deg, var(--border-custom) 1px, transparent 1px)", backgroundSize: "40px 40px" }} />}
+
+                  {/* SUPERSEDED / REJECTED watermark */}
+                  {activeRev && (activeRev.status === "superseded" || activeRev.status === "rejected") && (
                     <div className="absolute inset-0 flex items-center justify-center pointer-events-none select-none">
-                      <div className={`text-5xl font-black uppercase tracking-[0.5em] rotate-[-28deg] ${activeRev.status === "locked" ? "text-warning/20" : "text-muted/15"}`}>
-                        {activeRev.status === "locked" ? "LOCKED" : "SUPERSEDED"}
+                      <div className={`text-5xl font-black uppercase tracking-[0.5em] rotate-[-28deg] ${activeRev.status === "rejected" ? "text-danger/30" : "text-muted/15"}`}>
+                        {REV_META[activeRev.status].label}
                       </div>
                     </div>
                   )}
 
 
                   {/* Hint */}
-                  {isEditable && visiblePins.length === 0 && (
+                  {canClickPin && visiblePins.length === 0 && (
                     <div className="absolute bottom-4 left-1/2 -translate-x-1/2 text-[10px] text-muted bg-black/70 backdrop-blur-sm px-3 py-1.5 rounded-full pointer-events-none whitespace-nowrap">
                       Click on drawing to drop an RFI / Clash / Observation pin
                     </div>
                   )}
-                  {!isEditable && (
+                  {activeRev && !isEditable && (
                     <div className="absolute top-3 left-3 text-[10px] text-muted bg-black/60 px-2.5 py-1 rounded-full pointer-events-none">
-                      Viewing {activeRev?.version} ({formatLabel(activeRev?.status)}): switch to Current revision to add pins
+                      {activeRev.version} ({REV_META[activeRev.status].label}): {activeRev.status === "pending" ? "approve it to add pins" : "pins go on the current sheet"}
                     </div>
                   )}
 
@@ -627,7 +783,7 @@ export default function DrawingsPage() {
                         )}
                         <div className={`absolute left-1.5 top-3.5 h-3 w-3 rounded-full border-2 transition-all ${isActive ? "bg-primary border-primary" : `${m.dot} border-border-custom`}`} />
                         <div className={`mb-2 rounded-md p-3 border transition-all ${isActive ? "bg-elevated text-foreground font-semibold border-border-custom" : "border-transparent hover:bg-elevated"}`}>
-                          <button onClick={() => { setActiveRevId(rev.id); setSelectedPinId(null); setImgLoaded(false); }} className="w-full text-left">
+                          <button onClick={() => { if (rev.id === activeRevId) return; setActiveRevId(rev.id); setSelectedPinId(null); setPlacingPin(false); setImgLoaded(false); }} className="w-full text-left">
                             <div className="flex items-center justify-between mb-1">
                               <span className="text-xs font-extrabold text-foreground">{rev.version}</span>
                               <span className={`text-[8px] px-1.5 py-0.5 rounded border font-bold inline-flex items-center gap-1 ${m.badge}`}>
@@ -644,17 +800,27 @@ export default function DrawingsPage() {
                             )}
                             {rev.approvedById && memberName(rev.approvedById) && <div className="text-[9px] text-success mt-0.5">Approved by {memberName(rev.approvedById)}</div>}
                           </button>
-                          {/* Lock / Unlock for non-current revisions */}
+                          {/* Approve / Reject. This was one "Lock" button, which
+                              quietly approved the sheet while saying it was locked. */}
                           {rev.status !== "current" && (
-                            <button onClick={() => handleToggleLock(rev.id)}
-                              className={`mt-2 w-full text-[9px] font-bold px-2 py-1 rounded border text-left transition-all ${rev.status === "locked" ? "bg-warning/10 border-warning/20 text-warning hover:bg-warning/10" : "bg-elevated/20 border-border-custom/20 text-muted hover:text-warning hover:border-warning/20"}`}>
-                              {rev.status === "locked" ? (
-                                <span className="inline-flex items-center gap-1"><Icon name="unlock" className="w-3 h-3" /> Unlock Revision</span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1"><Icon name="lock" className="w-3 h-3" /> Lock Revision</span>
+                            <div className="mt-2 flex gap-1.5">
+                              <button onClick={() => handleDecision(rev, "approved")} disabled={busyRevId === rev.id}
+                                className="flex-1 text-[9px] font-bold px-2 py-1 rounded border border-success/20 bg-success/10 text-success inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50">
+                                <Icon name="check" className="w-3 h-3" /> {rev.status === "superseded" ? "Make current again" : "Approve"}
+                              </button>
+                              {rev.status === "pending" && (
+                                <button onClick={() => handleDecision(rev, "rejected")} disabled={busyRevId === rev.id}
+                                  className="flex-1 text-[9px] font-bold px-2 py-1 rounded border border-danger/20 bg-danger/10 text-danger inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50">
+                                  <Icon name="close" className="w-3 h-3" /> Reject
+                                </button>
                               )}
-                            </button>
+                            </div>
                           )}
+                          <button type="button" onClick={() => handleDownload(rev)}
+                            className="mt-1.5 w-full text-[9px] font-bold px-2 py-1 rounded border border-border-custom bg-elevated/30 hover:bg-card text-foreground transition-all flex items-center justify-center gap-1.5 cursor-pointer">
+                            <Icon name="arrow_down" className="w-3 h-3 text-primary" />
+                            Download
+                          </button>
                           {/* Backup to Google Drive */}
                           <button
                             type="button"
@@ -708,7 +874,7 @@ export default function DrawingsPage() {
               <EmptyState
                 title="No drawings found"
                 description="Upload architectural, structural, and MEP blueprint sheets for this project."
-                action={{ label: "Upload New Revision", onClick: () => { setNewRevCode(getNextRevCode()); setNewRevComment(""); setNewRevFile(null); setShowRevModal(true); } }}
+                action={{ label: "New Drawing", onClick: () => openUpload("drawing") }}
               />
             </div>
           )}
@@ -778,13 +944,13 @@ export default function DrawingsPage() {
           <div className="max-h-[calc(100dvh-2rem)] overflow-y-auto bg-background border border-border-custom rounded-lg w-full max-w-md shadow-2xl p-5 space-y-4 text-xs">
             <div className="flex justify-between items-start border-b border-border-custom pb-3">
               <div>
-                <div className="text-sm font-extrabold text-foreground">Upload New Revision</div>
-                <div className="text-[10px] text-muted mt-0.5">{activeDrawing ? "Issued as Pending; approving it supersedes the current sheet" : "Creates the first drawing for this project"}</div>
+                <div className="text-sm font-extrabold text-foreground">{uploadMode === "drawing" ? "New Drawing" : "Upload New Revision"}</div>
+                <div className="text-[10px] text-muted mt-0.5">{uploadMode === "revision" ? `${activeDrawing?.name ?? ""}: issued as Pending; approving it supersedes the current sheet` : "Adds a separate drawing to this project"}</div>
               </div>
-              <button onClick={() => setShowRevModal(false)} className="text-muted hover:text-foreground cursor-pointer"><Icon name="close" className="w-5 h-5" /></button>
+              <button disabled={publishing} onClick={() => setShowRevModal(false)} className="text-muted hover:text-foreground cursor-pointer"><Icon name="close" className="w-5 h-5" /></button>
             </div>
             {/* State transition preview */}
-            {activeDrawing && (
+            {uploadMode === "revision" && activeDrawing && (
             <div className="bg-input border border-border-custom rounded-md p-3 space-y-1.5">
               <div className="text-[9px] uppercase tracking-wider text-muted mb-2">What will happen</div>
               {activeDrawing?.revisions.slice(0, 3).map(r => (
@@ -799,11 +965,11 @@ export default function DrawingsPage() {
               <div className="flex items-center gap-2 text-[10px] border-t border-border-custom pt-1.5">
                 <span className="text-foreground font-bold w-6 shrink-0">{newRevCode}</span>
                 <Icon name="arrow_forward" className="w-3 h-3 text-muted" />
-                <span className="px-1.5 py-0.5 rounded text-[8px] font-bold border bg-success/10 border-success/20 text-success">New Current</span>
+                <span className="px-1.5 py-0.5 rounded text-[8px] font-bold border bg-info/10 border-info/20 text-info">Pending approval</span>
               </div>
             </div>
             )}
-            {!activeDrawing && (
+            {uploadMode === "drawing" && (
               <div className="space-y-3">
                 <div>
                   <div className="text-muted mb-1">Drawing Name</div>
@@ -826,12 +992,12 @@ export default function DrawingsPage() {
               <input type="file" onChange={e => setNewRevFile(e.target.files?.[0] ?? null)}
                 className="w-full bg-input border border-border-custom rounded-lg p-2.5 text-foreground text-xs file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:bg-primary/10 file:text-primary file:text-xs file:font-bold" />
               {!newRevFile && (
-                <div className="text-[10px] text-muted mt-1">Required. A revision must carry its own sheet; reusing a previous revision&apos;s file is rejected.</div>
+                <div className="text-[10px] text-muted mt-1">Required, up to {MAX_UPLOAD_MB} MB. PDFs and images can be viewed here; DWG files can be stored and downloaded.</div>
               )}
             </div>
             <div>
               <div className="text-muted mb-1">Version Code</div>
-              <input type="text" value={newRevCode} onChange={e => setNewRevCode(e.target.value)}
+              <input type="text" maxLength={20} placeholder="V1" value={newRevCode} onChange={e => setNewRevCode(e.target.value)}
                 className="w-full bg-input border border-border-custom rounded-lg p-2.5 text-foreground font-sans font-bold" />
             </div>
             <div>
@@ -841,10 +1007,10 @@ export default function DrawingsPage() {
                 placeholder="Incorporated RFI comments, updated column grid..." />
             </div>
             <div className="flex gap-2 justify-end border-t border-border-custom pt-3">
-              <button onClick={() => setShowRevModal(false)} className="px-4 py-2 bg-elevated text-muted hover:text-foreground rounded-md">Cancel</button>
-              <button onClick={handlePublishRevision} disabled={!newRevCode.trim() || !newRevFile || (!activeDrawing && !newDrawingName.trim())}
+              <button disabled={publishing} onClick={() => setShowRevModal(false)} className="px-4 py-2 bg-elevated text-muted hover:text-foreground rounded-md">Cancel</button>
+              <button onClick={handlePublishRevision} disabled={publishing || !newRevCode.trim() || !newRevFile || (uploadMode === "drawing" && !newDrawingName.trim())}
                 className="px-5 py-2 bg-primary text-white font-bold rounded-md hover:opacity-90 disabled:opacity-40 transition-all">
-                Publish {newRevCode}
+                {publishing ? "Uploading..." : `Publish ${newRevCode}`}
               </button>
             </div>
           </div>
