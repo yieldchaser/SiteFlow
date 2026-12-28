@@ -6,6 +6,7 @@ import { getApi, authHeaders, resolveCompanyId, formatDate, formatLabel, todayLo
 import { usePermissions } from "@/context/PermissionsContext";
 import React, { useState, useEffect } from "react";
 import { useParams } from "next/navigation";
+import Link from "next/link";
 import { useProject } from "@/context/ProjectContext";
 import Icon, { type IconName } from "@/components/marketing/Icon";
 import SegmentedTabs from "@/components/ui/Tabs";
@@ -35,6 +36,7 @@ interface Employee {
   esiApplicable: boolean;
   esiEmployerPct: number;
   tdsMonthly: number;
+  ptMonthly: number;
   uan: string;
   status: "active" | "inactive";
   joined: string;
@@ -324,6 +326,8 @@ export default function HRPayrollPage() {
   const [employees, setEmployees] = useState<Employee[]>([]);
   // Payroll caps employer PF at this basic (company payroll settings).
   const [pfCeiling, setPfCeiling] = useState(15000);
+  // State whose professional tax payroll applies: null = not set, undefined = not known yet.
+  const [ptState, setPtState] = useState<string | null | undefined>(undefined);
   const [pfDefaults, setPfDefaults] = useState({ ee: "12", er: "12", esiEe: 0.75, esiEr: 3.25 });
   useEffect(() => {
     if (!companyId) return;
@@ -331,6 +335,7 @@ export default function HRPayrollPage() {
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (!d) return;
+        setPtState(d.pt_state || null);
         if (Number(d.pf_wage_ceiling) > 0) setPfCeiling(Number(d.pf_wage_ceiling));
         // New staff start on the company's own rates from Settings, not fixed ones.
         const dflt = {
@@ -613,6 +618,7 @@ export default function HRPayrollPage() {
           esiApplicable: emp.is_esi_applicable,
           esiEmployerPct: emp.esi_employer_pct ?? 3.25,
           tdsMonthly: emp.tds_monthly,
+          ptMonthly: Number(emp.pt_monthly) || 0,
           uan: emp.uan || "",
           status: emp.status === "active" ? "active" : "inactive",
           joined: emp.date_of_joining ? emp.date_of_joining.split("T")[0] : "",
@@ -1472,12 +1478,21 @@ export default function HRPayrollPage() {
                 ))}
               </div>
 
+              {ptState === null && can("payroll:view") && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/20 bg-warning/10 px-4 py-3 text-xs text-foreground">
+                  <span>Professional tax is off, so payroll is not deducting it. Choose the company&apos;s state to turn it on.</span>
+                  {can("settings:manage") && (
+                    <Link href={`/c/${companyId}/settings?tab=payroll&section=statutory`} className="font-bold text-primary hover:underline">Set the state</Link>
+                  )}
+                </div>
+              )}
+
               {/* Table */}
-              <div className="bg-card border border-border-custom rounded-md overflow-hidden">
+              <div className="bg-card border border-border-custom rounded-md overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead className="bg-elevated border-b border-border-custom">
                     <tr>
-                      {["Code", "Name", "Designation", "Department", "Basic", "HRA", "Allowances", "Gross/mo", "PF%", "ESI", "TDS/mo", "Status"].map(h => (
+                      {["Code", "Name", "Designation", "Department", "Basic", "HRA", "Allowances", "Gross/mo", "PF%", "ESI", "TDS/mo", "PT/mo", "Status"].map(h => (
                         <th key={h} className="text-left px-3 py-2.5 text-[10px] font-bold text-muted uppercase tracking-wider">{h}</th>
                       ))}
                     </tr>
@@ -1485,7 +1500,7 @@ export default function HRPayrollPage() {
                   <tbody className="divide-y divide-border-custom">
                     {employees.length === 0 ? (
                       <tr>
-                        <td colSpan={12} className="p-8">
+                        <td colSpan={13} className="p-8">
                           <EmptyState
                             title="No employees registered"
                             description="Add staff members and configure their salary structures, allowances, and statutory benefits."
@@ -1515,6 +1530,9 @@ export default function HRPayrollPage() {
                           </span>
                         </td>
                         <td className="px-3 py-2.5 text-muted">{emp.tdsMonthly > 0 ? fmtR(emp.tdsMonthly) : "—"}</td>
+                        <td className="px-3 py-2.5 text-muted" title={!emp.ptOn ? "Marked as exempt from professional tax" : ptState ? `${ptState} professional tax on a full month's pay` : undefined}>
+                          {!emp.ptOn ? "Exempt" : emp.ptMonthly > 0 ? fmtR(emp.ptMonthly) : "—"}
+                        </td>
                         <td className="px-3 py-2.5">
                           <span className={statusBadge(emp.status)}>{formatLabel(emp.status)}</span>
                         </td>
