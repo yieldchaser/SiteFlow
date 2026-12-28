@@ -37,6 +37,8 @@ interface Employee {
   esiEmployerPct: number;
   tdsMonthly: number;
   ptMonthly: number;
+  deductionsMonthly: number;
+  netMonthly: number | null;
   uan: string;
   status: "active" | "inactive";
   joined: string;
@@ -619,6 +621,8 @@ export default function HRPayrollPage() {
           esiEmployerPct: emp.esi_employer_pct ?? 3.25,
           tdsMonthly: emp.tds_monthly,
           ptMonthly: Number(emp.pt_monthly) || 0,
+          deductionsMonthly: Number(emp.deductions_monthly) || 0,
+          netMonthly: emp.net_monthly == null ? null : Number(emp.net_monthly),
           uan: emp.uan || "",
           status: emp.status === "active" ? "active" : "inactive",
           joined: emp.date_of_joining ? emp.date_of_joining.split("T")[0] : "",
@@ -1489,10 +1493,10 @@ export default function HRPayrollPage() {
 
               {/* Table */}
               <div className="bg-card border border-border-custom rounded-md overflow-x-auto">
-                <table className="w-full text-xs">
+                <table className="w-full text-xs [&_th]:px-2 [&_td]:px-2">
                   <thead className="bg-elevated border-b border-border-custom">
                     <tr>
-                      {["Code", "Name", "Designation", "Department", "Basic", "HRA", "Allowances", "Gross/mo", "PF%", "ESI", "TDS/mo", "PT/mo", "Status"].map(h => (
+                      {["Code", "Name", "Designation", "Department", "Basic", "HRA", "Allowances", "Gross/mo", "PF%", "ESI", "TDS/mo", "PT/mo", "Deductions", "Net/mo", "Status"].map(h => (
                         <th key={h} className="text-left px-3 py-2.5 text-[10px] font-bold text-muted uppercase tracking-wider">{h}</th>
                       ))}
                     </tr>
@@ -1500,7 +1504,7 @@ export default function HRPayrollPage() {
                   <tbody className="divide-y divide-border-custom">
                     {employees.length === 0 ? (
                       <tr>
-                        <td colSpan={13} className="p-8">
+                        <td colSpan={15} className="p-8">
                           <EmptyState
                             title="No employees registered"
                             description="Add staff members and configure their salary structures, allowances, and statutory benefits."
@@ -1533,6 +1537,8 @@ export default function HRPayrollPage() {
                         <td className="px-3 py-2.5 text-muted" title={!emp.ptOn ? "Marked as exempt from professional tax" : ptState ? `${ptState} professional tax on a full month's pay` : undefined}>
                           {!emp.ptOn ? "Exempt" : emp.ptMonthly > 0 ? fmtR(emp.ptMonthly) : "—"}
                         </td>
+                        <td className="px-3 py-2.5 text-danger">{emp.deductionsMonthly > 0 ? fmtR(emp.deductionsMonthly) : "—"}</td>
+                        <td className="px-3 py-2.5 font-bold text-primary">{emp.netMonthly == null ? "—" : fmtR(emp.netMonthly)}</td>
                         <td className="px-3 py-2.5">
                           <span className={statusBadge(emp.status)}>{formatLabel(emp.status)}</span>
                         </td>
@@ -1541,6 +1547,7 @@ export default function HRPayrollPage() {
                   </tbody>
                 </table>
               </div>
+              <p className="text-[11px] text-muted">Deductions are the employee&apos;s PF, ESI, TDS and PT. Net/mo is the salary after deductions for full attendance; the payslip uses the actual days worked and overtime.</p>
             </div>
           )}
 
