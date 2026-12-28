@@ -212,3 +212,31 @@ def test_staff_list_shows_monthly_pt(client, db, make_tenant, auth_headers, monk
                    json={"pt_state": "Maharashtra", "confirm_changes": True})
     assert r.status_code == 200, r.text
     assert listed() == {"Man": 200, "Woman": 0, "Exempt": 0}
+
+
+def test_staff_list_net_salary_matches_the_payslip(client, db, make_tenant, auth_headers):
+    """Net on the staff list is payroll's own figure for a fully attended month."""
+    comp, user, _ = make_tenant(company_name=f"NetList {_SFX}", user_name="NL", email=f"nl-{_SFX}@example.com")
+    hdr = auth_headers(user, comp)
+    project = models.Project(id=uuid.uuid4(), company_id=comp.id, name="Net Site", status="Ongoing")
+    db.add(project)
+    db.commit()
+    r = client.put(f"/apis/v3/settings/payroll/{comp.id}", headers=hdr,
+                   json={"pt_state": "Gujarat", "confirm_changes": True})  # same PT every month
+    assert r.status_code == 200, r.text
+    base = {"company_id": str(comp.id), "project_id": str(project.id)}
+    for body in ({"name": "PF ESI", "mobile": "9800000021", "basic_salary": 20000},
+                 {"name": "Above ESI", "mobile": "9800000022", "basic_salary": 45000, "tds_monthly": 500},
+                 {"name": "Low", "mobile": "9800000023", "basic_salary": 9000, "hra": 1000.5},
+                 {"name": "Nothing cut", "mobile": "9800000024", "basic_salary": 30000, "pf_employee_pct": 0,
+                  "pf_employer_pct": 0, "pt_applicable": False}):
+        assert client.post("/apis/v3/hr/employees", headers=hdr, json={**base, **body}).status_code == 201
+
+    rows = client.get(f"/apis/v3/hr/company/employees/{comp.id}", headers=hdr).json()
+    listed = {r["name"]: (r["deductions_monthly"], r["net_monthly"]) for r in rows}
+    assert listed["PF ESI"] == (1800 + 150 + 200, 17850)
+    assert listed["Above ESI"] == (1800 + 500 + 200, 42500)
+    assert listed["Nothing cut"] == (0, 30000)
+    run = _run(client, hdr, comp, project)
+    assert run.status_code == 201, run.text
+    assert listed == {p["employee_name"]: (p["total_deductions"], p["net_payable"]) for p in run.json()["payslips"]}
