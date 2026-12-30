@@ -387,13 +387,14 @@ export default function HRPayrollPage() {
   // Every field here is what payroll actually reads. The old drawer saved a
   // "salary amount" to a profile payroll never looked at, so a raise entered
   // here was silently not paid.
-  const emptyDetails = { basic: "", hra: "", allowances: "", tds: "", designation: "", department: "", mobile: "", uan: "", joined: "", otRate: "" };
+  const emptyDetails = { code: "", basic: "", hra: "", allowances: "", tds: "", designation: "", department: "", mobile: "", uan: "", joined: "", otRate: "" };
   const [detailsForm, setDetailsForm] = useState(emptyDetails);
   const [detailsPay, setDetailsPay] = useState<SitePay>({ site: "", pfEmp: "12", pfEr: "12", paidBy: "bank", bankAccount: "", ifsc: "", bankName: "", ptOn: true, weeklyOff: "", gender: "" });
 
   const openDetailsDrawer = (emp: Employee) => {
     setSelectedEmpDetail(emp);
     setDetailsForm({
+      code: emp.code || "",
       basic: String(emp.basic ?? 0),
       hra: String(emp.hra ?? 0),
       allowances: String(emp.allowances ?? 0),
@@ -980,6 +981,7 @@ export default function HRPayrollPage() {
           hra: num(detailsForm.hra),
           other_allowances: num(detailsForm.allowances),
           tds_monthly: num(detailsForm.tds),
+          employee_code: detailsForm.code.trim() || null,
           designation: detailsForm.designation.trim() || null,
           department: detailsForm.department.trim() || null,
           mobile: detailsForm.mobile.trim() || null,
@@ -2825,6 +2827,18 @@ export default function HRPayrollPage() {
                   Gross {fmt((parseFloat(detailsForm.basic) || 0) + (parseFloat(detailsForm.hra) || 0) + (parseFloat(detailsForm.allowances) || 0))} a month. PF is taken from basic up to the PF wage ceiling (₹{pfCeiling.toLocaleString("en-IN")}), at this person&apos;s PF rate; ESI applies while gross is ₹21,000 or less. A change applies to the next payroll run.
                 </p>
                 <div className="grid grid-cols-2 gap-3">
+                  <div className="col-span-2">
+                    <label htmlFor="staff-code" className="text-[10px] text-muted uppercase font-bold block mb-1">Employee Code</label>
+                    <input
+                      id="staff-code"
+                      type="text"
+                      maxLength={50}
+                      placeholder="EMP-005"
+                      value={detailsForm.code}
+                      onChange={(e) => setDetailsForm({ ...detailsForm, code: e.target.value })}
+                      className="w-full bg-background border border-border-custom rounded-lg px-3 py-2 text-foreground focus:outline-none focus:border-primary"
+                    />
+                  </div>
                   <div>
                     <label className="text-[10px] text-muted uppercase font-bold block mb-1">Designation</label>
                     <input

@@ -190,7 +190,7 @@ class EmployeeCreate(_SalaryPaymentFields):
     # identify, and it used to be accepted with a 201. min_length alone would let
     # a run of spaces through, hence the strip validator below.
     name: str = Field(..., min_length=1, max_length=255)
-    employee_code: Optional[str] = None
+    employee_code: Optional[str] = Field(None, max_length=50)
     uan: Optional[str] = None
     designation: Optional[str] = None
     department: Optional[str] = None
@@ -207,6 +207,11 @@ class EmployeeCreate(_SalaryPaymentFields):
     tds_monthly: float = Field(0.0, ge=0)
     is_esi_applicable: bool = True
     date_of_joining: Optional[datetime] = None
+
+    @field_validator("employee_code", mode="before")
+    @classmethod
+    def _code_trim(cls, v):
+        return str(v or "").strip() or None
 
     @field_validator("project_id", mode="before")
     @classmethod
@@ -2004,6 +2009,7 @@ def upload_payroll(
 
 class EmployeeUpdate(_SalaryPaymentFields):
     project_id: Optional[uuid.UUID] = None
+    employee_code: Optional[str] = Field(None, max_length=50)
     pf_employee_pct: Optional[float] = Field(None, ge=0, le=100)
     pf_employer_pct: Optional[float] = Field(None, ge=0, le=100)
     uan: Optional[str] = None
@@ -2016,6 +2022,11 @@ class EmployeeUpdate(_SalaryPaymentFields):
     tds_monthly: Optional[float] = Field(None, ge=0)
     status: Optional[str] = None
     date_of_joining: Optional[datetime] = None
+
+    @field_validator("employee_code", mode="before")
+    @classmethod
+    def _code_trim(cls, v):
+        return str(v or "").strip() or None
 
     @field_validator("uan", mode="before")
     @classmethod
